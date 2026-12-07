@@ -1,0 +1,4 @@
+tier_id,support_tier,response_time_hours,coverage,synthetic_label
+T-STD,Standard,24,business hours,SYNTHETIC DATA - Northstar Demo Systems - fictional training material
+T-PRI,Priority,8,business hours,SYNTHETIC DATA - Northstar Demo Systems - fictional training material
+T-PRE,Premium,2,24x7,SYNTHETIC DATA - Northstar Demo Systems - fictional training material

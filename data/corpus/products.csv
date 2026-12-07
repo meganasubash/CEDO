@@ -1,0 +1,4 @@
+product_id,product_name,support_tier,max_users,storage_gb,synthetic_label
+P-101,Aurora Desk,Standard,25,100,SYNTHETIC DATA - Northstar Demo Systems - fictional training material
+P-102,Beacon Flow,Priority,100,500,SYNTHETIC DATA - Northstar Demo Systems - fictional training material
+P-103,Cedar Vault,Premium,250,2000,SYNTHETIC DATA - Northstar Demo Systems - fictional training material
