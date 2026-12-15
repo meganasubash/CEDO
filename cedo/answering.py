@@ -1,4 +1,4 @@
-"""Evidence-gated extractive RAG: model-selected facts, application-owned citations."""
+"""Evidence-gated RAG with application-owned citations and optional synthesis."""
 
 import json
 import copy
@@ -7,8 +7,9 @@ import time
 import uuid
 
 from cedo.config import REPO
+from cedo.conversation import synthesize_answer
 from cedo.generation import ModelServiceError, OllamaGenerator, OutputLimitError
-from cedo.retrieval import Retriever, DEFAULT_TOP_K, DEFAULT_MAX_DISTANCE
+from cedo.retrieval import body_lines, Retriever, DEFAULT_TOP_K, DEFAULT_MAX_DISTANCE, MIN_RERANK_SCORE
 
 GATE_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -51,20 +52,13 @@ def make_units(matches):
         metadata = match["metadata"]
         if not metadata.get("authoritative", True):
             continue
-        # The first two lines are the ingestion-added title and location prefix.
-        body = match["text"].split("\n", 2)[-1]
-        lines = [line.strip() for line in body.splitlines() if line.strip()]
-        lines = [line for line in lines if not line.startswith(("SYNTHETIC DATA", "synthetic_label:"))
-                 and line != metadata["title"] and not line.startswith(metadata["document_id"] + " |")]
+        lines = body_lines(match)
         if metadata.get("record_id"):
             pieces = ["\n".join(lines)]
         else:
             # Keep source sentences intact, normalize PDF line-wrap whitespace.
             normalized = " ".join(lines)
             pieces = re.split(r"(?<=[.!?])\s+(?=[A-Z])", normalized)
-            if metadata.get("section") == metadata["title"]:
-                # Manifest/header-only chunks provide provenance, not answer facts.
-                continue
         for piece in pieces:
             if not piece.strip():
                 continue
@@ -72,7 +66,8 @@ def make_units(matches):
             if " ".join(piece.split()) not in " ".join(match["text"].split()):
                 # Removing page headers inside a sentence can disrupt contiguity; do not expose it.
                 continue
-            units.append({"id": f"E{len(units) + 1}", "source_label": match["source_label"], "text": piece})
+            units.append({"id": f"E{len(units) + 1}", "source_label": match["source_label"], "text": piece,
+                          "record": bool(metadata.get("record_id")), "record_id": metadata.get("record_id")})
     return units
 
 
@@ -92,78 +87,50 @@ def validate_gate(text, units, question):
         raise OutputValidationError("Supported decisions require evidence.")
     if (gate["coverage"] == "partial") != bool(spans):
         raise OutputValidationError("Only partial decisions must identify missing question parts.")
-    if gate['coverage'] != 'none':
-        # A named product's facts cannot be detached from its identity/tier mapping.
-        for unit in units:
-            fields = dict(line.split(': ', 1) for line in unit['text'].splitlines() if ': ' in line)
-            names = [fields[k] for k in ['product_name', 'product_id'] if k in fields]
-            if any(re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', question, re.I) for name in names):
-                if unit['id'] not in gate['evidence_ids']:
-                    # Add the retrieved identity row as a deterministic citation dependency.
-                    gate['evidence_ids'].insert(0, unit['id'])
-                if re.search(r'\b(response|target|coverage)\b', question, re.I):
-                    matching = []
-                    for candidate in units:
-                        row = dict(line.split(': ', 1) for line in candidate['text'].splitlines() if ': ' in line)
-                        if 'response_time_hours' in row and row.get('support_tier') == fields.get('support_tier'):
-                            matching.append(candidate['id'])
-                    if not matching:
-                        raise OutputValidationError("Product support answer requires its matching response record.")
-                    gate['evidence_ids'].extend(v for v in matching if v not in gate['evidence_ids'])
-        if len(gate['evidence_ids']) > 6:
-            raise OutputValidationError("Required evidence exceeds the six-unit answer budget.")
-        if re.search(r'\b(caps?|limits?|allowances?)\b', question, re.I):
-            # A cross-reference to another policy cannot supply a numeric limit.
-            subjects = set(re.findall(r'\b(hotel|meal|meals|lodging|mileage)\b', question.lower()))
-            for subject in sorted(subjects):
-                candidates = [u for u in units if re.search(r'\b' + subject.rstrip('s') + r's?\b', u['text'], re.I)
-                              and re.search(r'\b(?:INR|USD|EUR)\s*[\d,]+', u['text'], re.I)]
-                if candidates and not any(u['id'] in gate['evidence_ids'] for u in candidates):
-                    gate['evidence_ids'].append(candidates[0]['id'])
-        if gate['coverage'] == 'full' and re.search(r'\band\b', question, re.I):
-            # A conservative lexical check catches dropped facets of compound questions.
-            # It does not establish semantic sufficiency by itself.
-            stop = set('a an the and or of for to in on at is are was were be been do does did '
-                       'what which who how when where why i we you it its my our their that this '
-                       'can could would should may must much many please tell give about'.split())
-            def terms(text):
-                values = {w.rstrip('s') for w in re.findall(r'[a-z]+', text.lower()) if w not in stop}
-                if 'response_time_hours:' in text:
-                    values.update({'initial', 'response', 'target', 'time', 'hour'})
-                if 'max_users:' in text: values.update({'maximum', 'user'})
-                if 'storage_gb:' in text: values.update({'storage', 'capacity', 'gb'})
-                return values
-            by_id = {u['id']: terms(u['text']) for u in units}
-            known = set().union(*by_id.values())
-            selected = set().union(*(by_id[v] for v in gate['evidence_ids']))
-            missing = (terms(question) & known) - selected
-            if missing:
-                candidates = [identifier for identifier, values in by_id.items() if values & missing]
-                raise OutputValidationError('Full coverage omits question concepts ' + ', '.join(sorted(missing)) +
-                                            '. Inspect supporting units: ' + ', '.join(candidates))
+    if gate["coverage"] != "none":
+        # Keep the identity row when another selected record references its value.
+        _, named = focus_records(units, question)
+        rows = {u["id"]: fields(u) for u in units}
+        for key in named:
+            if key not in gate["evidence_ids"] and any(
+                    linked(rows[key], rows[k]) for k in gate["evidence_ids"]):
+                gate["evidence_ids"].insert(0, key)
     return gate
 
 
+def fields(unit):
+    """Read actual record columns. Never interpret ordinary prose as a table."""
+    if unit.get("record") is False:
+        return {}
+    lines = unit["text"].splitlines()
+    if not lines or not all(": " in line for line in lines):
+        return {}
+    return dict(line.split(": ", 1) for line in lines)
+
+
+def linked(left, right):
+    shared = left.keys() & right.keys()
+    return (left.keys() != right.keys() and bool(shared)
+            and all(left[k] and left[k].casefold() == right[k].casefold() for k in shared))
+
+
 def focus_records(units, question):
-    """Resolve explicit CSV identities from retrieved rows, without inventing facts."""
-    rows = {u['id']: dict(line.split(': ', 1) for line in u['text'].splitlines() if ': ' in line) for u in units}
-    def mentioned(value):
-        return bool(re.search(r'(?<!\w)' + re.escape(value) + r'(?!\w)', question, re.I))
-    products = {identifier: row for identifier, row in rows.items() if 'product_id' in row and
-                any(mentioned(row[k]) for k in ['product_name', 'product_id'] if k in row)}
-    tiers = {row['support_tier'] for row in products.values() if 'support_tier' in row}
-    if not tiers:
-        tiers = {row['support_tier'] for row in rows.values() if 'response_time_hours' in row
-                 and 'support_tier' in row and mentioned(row['support_tier'])}
+    """Prefer named rows and matching values in related schemas."""
+    rows = {u["id"]: fields(u) for u in units}
+    named = [key for key, row in rows.items() if any(
+        len(value) >= 2 and not value.isnumeric()
+        and re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", question, re.I)
+        for value in row.values())]
+    if not named:
+        return units, []
     focused = []
     for unit in units:
-        row = rows[unit['id']]
-        if products and 'product_id' in row and unit['id'] not in products:
-            continue
-        if tiers and 'response_time_hours' in row and row.get('support_tier') not in tiers:
-            continue
-        focused.append(unit)
-    return focused, list(products)
+        row = rows[unit["id"]]
+        comparable = [rows[k] for k in named if rows[k].keys() & row.keys()]
+        if (unit["id"] in named or not comparable
+                or any(linked(row, other) for other in comparable)):
+            focused.append(unit)
+    return focused, named
 
 
 def gate_schema_for(units, question):
@@ -175,7 +142,9 @@ def gate_schema_for(units, question):
                     if len(question[words[i].start():words[j].end()]) <= 150})
     for coverage in ['full', 'partial', 'none']:
         branch = copy.deepcopy(GATE_SCHEMA)
-        props = branch['properties']
+        order = ["evidence_ids", "coverage", "missing_question_spans"]
+        branch["required"] = order
+        props = branch["properties"] = {k: branch["properties"][k] for k in order}
         props['coverage']['enum'] = [coverage]
         props['evidence_ids']['items']['enum'] = [u['id'] for u in units]
         props['evidence_ids']['minItems'] = 0 if coverage == 'none' else 1
@@ -189,60 +158,9 @@ def gate_schema_for(units, question):
     return {'oneOf': branches}
 
 
-def explicit_missing_spans(units, question):
-    """Locate question phrases explicitly described as undefined in selected sources."""
-    words = list(re.finditer(r'\b[A-Za-z]+\b', question))
-    spans = []
-    for unit in units:
-        match = re.search(r'(?:^|\.\s+)(?:No\s+)?([^.!?]+?)\s+(?:is|are)\s+(?:not\s+)?(?:specified|defined)', unit['text'], re.I)
-        if not match or not re.search(r'\b(?:no|not)\b', match.group(0), re.I):
-            continue
-        terms = {w.lower().rstrip('s') for w in re.findall(r'[A-Za-z]+', match[1])}
-        runs = []
-        run = []
-        for word in words:
-            if word.group().lower().rstrip('s') in terms:
-                run.append(word)
-            else:
-                if len(run) >= 2: runs.append(run)
-                run = []
-        if len(run) >= 2: runs.append(run)
-        if runs:
-            best = max(runs, key=len)
-            spans.append(question[best[0].start():best[-1].end()])
-    return list(dict.fromkeys(spans))
-
-
-def reconcile_coverage(gate, units, question, named_records):
-    """Use explicit source absence and known CSV fields to check coverage labels."""
-    missing = explicit_missing_spans(units, question)
-    if missing:
-        gate['coverage'] = 'partial'
-        gate['missing_question_spans'] = missing
-        for unit in units:
-            if explicit_missing_spans([unit], question) and unit['id'] not in gate['evidence_ids']:
-                gate['evidence_ids'].append(unit['id'])
-    elif gate['coverage'] == 'partial' and named_records:
-        fields = {}
-        for unit in units:
-            if unit['id'] in named_records:
-                fields.update(dict(line.split(': ', 1) for line in unit['text'].splitlines() if ': ' in line))
-        supported = []
-        if fields.get('max_users'): supported.append({'maximum', 'max', 'user', 'users'})
-        if fields.get('storage_gb'): supported.append({'storage', 'capacity', 'gb'})
-        unresolved = [span for span in gate['missing_question_spans'] if not any(
-            set(re.findall(r'[a-z]+', span.lower())) <= meanings for meanings in supported)]
-        gate['missing_question_spans'] = unresolved
-        if not unresolved:
-            gate['coverage'] = 'full'
-    if len(gate['evidence_ids']) > 6:
-        raise OutputValidationError('Required evidence exceeds the six-unit answer budget.')
-    return gate
-
-
-def validate_selection(text, gate, units):
+def validate_selection(text, gate, units, maximum=6):
     result = parse_object(text, ["unit_ids"])
-    ids = checked_ids(result["unit_ids"], set(gate["evidence_ids"]), 6)
+    ids = checked_ids(result["unit_ids"], set(gate["evidence_ids"]), maximum)
     if not ids:
         raise OutputValidationError("Answer selection contains no cited evidence.")
     if set(ids) != set(gate['evidence_ids']):
@@ -252,21 +170,64 @@ def validate_selection(text, gate, units):
     required_sources = {by_id[v]['source_label'] for v in gate['evidence_ids']}
     if {by_id[v]['source_label'] for v in ids} != required_sources:
         raise OutputValidationError("Answer omits a source required by the evidence decision.")
-    # Validate the documented CSV relationship when model-selected units join tables.
-    records = [dict(line.split(": ", 1) for line in by_id[v]['text'].splitlines() if ": " in line) for v in ids]
-    product_tiers = {r['support_tier'] for r in records if 'product_id' in r and 'support_tier' in r}
-    response_tiers = {r['support_tier'] for r in records if 'response_time_hours' in r and 'support_tier' in r}
-    if product_tiers and response_tiers and product_tiers != response_tiers:
-        raise OutputValidationError("Selected product and support-tier records do not match.")
+    # A join over conflicting values must not be presented as one record.
+    rows = [fields(by_id[key]) for key in ids if fields(by_id[key])]
+    for row in rows:
+        for schema in {frozenset(r) for r in rows}:
+            if schema != row.keys() and schema & row.keys():
+                if not any(linked(row, r) for r in rows if r.keys() == schema):
+                    raise OutputValidationError("Conflicting values across selected records.")
     return [by_id[v] for v in ids]
 
 
+def passage_choices(matches, units, *, include_related=True):
+    """Limit weak prose matches to close contenders and the leading document."""
+    best = matches[0]
+    choices = {}
+    for match in matches:
+        meta = match["metadata"]
+        if (match["rerank_score"] < best["rerank_score"] - 1 and
+                (not include_related or meta["document_id"] != best["metadata"]["document_id"])):
+            continue
+        label = match["source_label"]
+        facts = [u["text"] for u in units if u["source_label"] == label]
+        if facts:
+            choices[label] = meta["title"] + " / " + meta["location"] + ": " + " ".join(facts)
+    return choices
+
+
+def review_parts(call, question, gate, units, matches, result):
+    """Recheck overlooked search leaders without promoting a refusal or trusting a rewrite."""
+    chosen = set(gate["evidence_ids"])
+    if not chosen or len(chosen) >= 6:
+        return
+    covered = {u["source_label"] for u in units if u["id"] in chosen}
+    leaders = {m["source_label"] for m in matches if m.get("search_leader")}
+    remaining = {u["id"]: u["text"] for u in units if u["source_label"] in leaders - covered}
+    if not remaining:
+        return
+    payload = {"question": question, "selected": [u["text"] for u in units if u["id"] in chosen],
+               "remaining": remaining}
+    prompt = (REPO / "prompts/coverage_v1.txt").read_text(encoding="utf-8")
+    if len((prompt + json.dumps(payload, ensure_ascii=False)).encode()) > 7000:
+        return
+    maximum = 6 - len(chosen)
+    schema = {"type": "object", "properties": {
+        "additional_ids": {"type": "array", "items": {"type": "string", "enum": list(remaining)},
+                           "maxItems": maximum}}, "required": ["additional_ids"], "additionalProperties": False}
+    result["prompt_versions"].append("coverage_v1")
+    decision = parse_object(call(prompt, payload, schema), ["additional_ids"])
+    extra = checked_ids(decision["additional_ids"], remaining, maximum)
+    gate["evidence_ids"].extend(extra)
+
+
 class Answerer:
-    def __init__(self, root=None, *, retriever=None, generator=None):
+    def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False):
+        self.synthesize = synthesize
         self.retriever = retriever if retriever is not None else Retriever(root)
         self.generator = generator if generator is not None else OllamaGenerator()
 
-    def answer(self, question, *, lookup=None, top_k=DEFAULT_TOP_K, max_distance=DEFAULT_MAX_DISTANCE):
+    def answer(self, question, *, top_k=DEFAULT_TOP_K, max_distance=DEFAULT_MAX_DISTANCE, searches=()):
         start = time.perf_counter()
         result = {"request_id": str(uuid.uuid4()), "status": "unverified_answer", "answer": None,
                   "answer_mode": "extractive", "citations": [], "coverage": "not_assessed",
@@ -304,12 +265,21 @@ class Answerer:
                 return validate(call(prompt + "\nCorrect the validation_issue in your next JSON response. Use only listed unit IDs.", repaired_payload, schema))
 
         try:
-            retrieval = self.retriever.search(lookup or question, top_k=top_k, max_distance=max_distance)
+            if searches:
+                retrieval = self.retriever.search_parts(question, searches, top_k=top_k, max_distance=max_distance)
+                result["planned_searches"] = len(searches)
+            else:
+                retrieval = self.retriever.search(question, top_k=top_k, max_distance=max_distance)
         except ValueError as exc:
             return finish("input_or_index_error", str(exc))
         except Exception:
             return finish("retrieval_error", "The local knowledge index could not be read.")
         result["retrieval_seconds"] = retrieval["duration_seconds"]
+        search_hint = {}
+        if "rewrite_status" in retrieval:
+            result["rewrite_status"] = retrieval["rewrite_status"]
+            if retrieval["rewrite_status"] == "rewritten":
+                search_hint["search_query"] = retrieval["search_query"]
         result["retrieved_chunks"] = [{"chunk_id": m['chunk_id'], "distance": m['distance']} for m in retrieval['matches']]
         if retrieval["status"] == "empty_index":
             return finish("empty_index", "The knowledge index is empty. Run ingestion first.")
@@ -319,32 +289,153 @@ class Answerer:
             result["coverage"] = "none"
             return finish("insufficient_evidence", INSUFFICIENT)
         units, required_records = focus_records(units, question)
-        payload = {"question": question, "named_product_record_ids": required_records,
-                   "evidence": [{"id": u['id'], "text": u['text']} for u in units]}
+        labels = {m["source_label"]: m["metadata"]["title"] + " / " + m["metadata"]["location"]
+                  for m in retrieval["matches"]}
+        payload = {"question": question, **search_hint, "named_records": required_records,
+                   "evidence": [{"id": u["id"], "text": u["text"], "context": labels[u["source_label"]]}
+                                for u in units]}
         try:
-            gate_prompt = (REPO / "prompts/evidence_gate_v1.txt").read_text(encoding="utf-8")
-            gate_schema = gate_schema_for(units, question)
-            gate = validated_call(gate_prompt, payload, gate_schema, lambda s: validate_gate(s, units, question))
+            matches = retrieval["matches"]
+            weak_prose = (not self.synthesize and matches[0].get("rerank_score", 0) < -4
+                          and not any(m["metadata"].get("record_id") for m in matches))
+            related = False
+            if weak_prose:
+                choices = passage_choices(matches, units, include_related=not search_hint)
+                schema = {"type": "object", "properties": {
+                    "choice": {"type": "string", "enum": [*choices, "NONE"]}}, "required": ["choice"]}
+                result["prompt_versions"][0] = "passage_selection_v1"
+                prompt = (REPO / "prompts/passage_selection_v1.txt").read_text(encoding="utf-8")
+                response = call(prompt, {"question": question, **search_hint, "passages": choices}, schema)
+                choice = parse_object(response, ["choice"])["choice"]
+                selected_match = next((m for m in matches if m["source_label"] == choice), None)
+                # Low-confidence passages require agreement between model and ranker.
+                # A lower-ranked context section may only be displayed as a quotation.
+                related = bool(selected_match and selected_match["rerank_score"] < MIN_RERANK_SCORE)
+                if choice not in choices or (choice != matches[0]["source_label"] and not related):
+                    result["coverage"] = "none"
+                    return finish("insufficient_evidence", INSUFFICIENT)
+                ids = [u["id"] for u in units if u["source_label"] == choice]
+                if len(ids) <= 6:
+                    gate = validate_gate(json.dumps(dict(coverage="full", evidence_ids=ids,
+                                                         missing_question_spans=[])), units, question)
+                else:
+                    weak_prose = False
+            if self.synthesize:
+                best = matches[0]
+                result["company_context"] = bool(required_records or any(m.get("rerank_score", 0) > 0 for m in matches))
+                weak = best.get("rerank_score", 0) < -4 and not any(
+                    m["metadata"].get("record_id") for m in matches)
+                # Require agreement before using weak evidence. Never let an
+                # unrelated weak hit hide stronger evidence from another search.
+                if all(m.get("rerank_score", 0) < -4 and m["distance"] > 0.8 for m in matches):
+                    result.update(coverage="none", prompt_versions=[])
+                    return finish("insufficient_evidence", INSUFFICIENT)
+                if searches and any(m.get("rerank_score", 0) >= -4 for m in matches):
+                    weak = False
+                anchor = None
+                if weak:
+                    choices = passage_choices(matches, units)
+                    schema = {"type": "object", "properties": {
+                        "choice": {"type": "string", "enum": [*choices, "NONE"]}}, "required": ["choice"]}
+                    prompt = (REPO / "prompts/passage_selection_v1.txt").read_text(encoding="utf-8")
+                    result["prompt_versions"] = ["passage_selection_v1"]
+                    choice = call(prompt, {"question": question, "passages": choices}, schema)
+                    anchor = parse_object(choice, ["choice"])["choice"]
+                    if not isinstance(anchor, str) or anchor not in choices:
+                        result["coverage"] = "none"
+                        return finish("insufficient_evidence", INSUFFICIENT)
+                    related = (anchor != best["source_label"] and
+                               best["rerank_score"] - next(m["rerank_score"] for m in matches
+                               if m["source_label"] == anchor) > 3)
+                    if related:
+                        units = [u for u in units if u["source_label"] == anchor]
+                    else:
+                        # Only use passages evaluated by the weak-match check.
+                        # The leading section and the model's choice may complement
+                        # one another when both belong to the same document.
+                        allowed = set(choices) if anchor == best["source_label"] else {anchor}
+                        if any(m["source_label"] == anchor and
+                               m["metadata"]["document_id"] == best["metadata"]["document_id"]
+                               for m in matches):
+                            allowed.add(best["source_label"])
+                        units = [u for u in units if u["source_label"] in allowed]
+                else:
+                    result["prompt_versions"] = []
+                result["prompt_versions"].append("evidence_gate_v3")
+                gate_prompt = (REPO / "prompts/evidence_gate_v3.txt").read_text(encoding="utf-8")
+                sections = {}
+                # Distinct prefixes help small models distinguish different sources.
+                remap = {}
+                for unit in units:
+                    label = unit["source_label"]
+                    section = sections.setdefault(label, {})
+                    new_id = f"{label}.{len(section)+1}"
+                    remap[unit["id"]] = new_id
+                    unit["id"] = new_id
+                    section[new_id] = unit["text"]
+                required_records = [remap[key] for key in required_records]
+                payload = {"question": question}
+                if required_records:
+                    payload["named_records"] = required_records
+                if anchor:
+                    payload["suggested_section"] = anchor
+                payload["sections"] = {}
+                included = set()
+                for label, facts in sections.items():
+                    section = {"section": labels[label], "facts": facts}
+                    payload["sections"][label] = section
+                    if len((gate_prompt + json.dumps(payload, ensure_ascii=False)).encode()) > 6500:
+                        del payload["sections"][label]
+                        continue
+                    included.update(facts)
+                units = [u for u in units if u["id"] in included]
+                if not units or not set(required_records) <= included:
+                    raise OutputValidationError("Evidence exceeds context budget.")
+
+                gate = validated_call(gate_prompt, payload, gate_schema_for(units, question),
+                                      lambda text: validate_gate(text, units, question))
+                if weak and gate["coverage"] != "none" and not related:
+                    # For short matched sections, keep the condition with its
+                    # instruction even if the model selected only one sentence.
+                    chosen = set(gate["evidence_ids"])
+                    for label in (best["source_label"], anchor):
+                        if label not in payload["sections"]:
+                            continue
+                        ids = list(sections[label])
+                        chosen.update(ids if len(ids) <= 2 else ids[:1])
+                    gate["evidence_ids"] = [u["id"] for u in units if u["id"] in chosen]
+                if len(searches) > 1 and not weak:
+                    review_parts(call, question, gate, units, matches, result)
+            elif not weak_prose:
+                result["prompt_versions"][0] = "evidence_gate_v1"
+                gate_prompt = (REPO / "prompts/evidence_gate_v1.txt").read_text(encoding="utf-8")
+                gate_schema = gate_schema_for(units, question)
+                gate = validated_call(gate_prompt, payload, gate_schema, lambda s: validate_gate(s, units, question))
             result["coverage"] = gate["coverage"]
             if gate["coverage"] == "none":
                 return finish("insufficient_evidence", INSUFFICIENT)
-            gate = reconcile_coverage(gate, units, question, required_records)
+            maximum = 10 if self.synthesize else 6
             result['coverage'] = gate['coverage']
-            selected_units = [u for u in units if u['id'] in gate['evidence_ids']]
-            answer_prompt = (REPO / "prompts/extractive_answer_v1.txt").read_text(encoding="utf-8")
-            answer_payload = {"question": question, "coverage": gate['coverage'],
-                              "evidence": [{"id": u['id'], "text": u['text']} for u in selected_units]}
-            answer_schema = copy.deepcopy(ANSWER_SCHEMA)
-            answer_schema['properties']['unit_ids']['items']['enum'] = gate['evidence_ids']
-            answer_schema['properties']['unit_ids']['minItems'] = len(gate['evidence_ids'])
-            answer_schema['properties']['unit_ids']['maxItems'] = len(gate['evidence_ids'])
-            answer_schema['properties']['unit_ids']['uniqueItems'] = True
-            try:
-                selected = validated_call(answer_prompt, answer_payload, answer_schema,
-                                          lambda s: validate_selection(s, gate, units))
-            except OutputLimitError:
-                # The gate already approved these IDs. Ordering is optional.
-                selected = validate_selection(json.dumps({"unit_ids": gate["evidence_ids"]}), gate, units)
+            if self.synthesize or weak_prose:
+                if weak_prose:
+                    result["prompt_versions"] = ["passage_selection_v1"]
+                selected = validate_selection(json.dumps({"unit_ids": gate["evidence_ids"]}), gate, units, maximum)
+            else:
+                selected_units = [u for u in units if u['id'] in gate['evidence_ids']]
+                answer_prompt = (REPO / "prompts/extractive_answer_v1.txt").read_text(encoding="utf-8")
+                answer_payload = {"question": question, "coverage": gate['coverage'],
+                                  "evidence": [{"id": u['id'], "text": u['text']} for u in selected_units]}
+                answer_schema = copy.deepcopy(ANSWER_SCHEMA)
+                answer_schema['properties']['unit_ids']['items']['enum'] = gate['evidence_ids']
+                answer_schema['properties']['unit_ids']['minItems'] = len(gate['evidence_ids'])
+                answer_schema['properties']['unit_ids']['maxItems'] = len(gate['evidence_ids'])
+                answer_schema['properties']['unit_ids']['uniqueItems'] = True
+                try:
+                    selected = validated_call(answer_prompt, answer_payload, answer_schema,
+                                              lambda s: validate_selection(s, gate, units))
+                except OutputLimitError:
+                    # The gate already approved these IDs. Ordering is optional.
+                    selected = validate_selection(json.dumps({"unit_ids": gate["evidence_ids"]}), gate, units, maximum)
             citations = {m['source_label']: m for m in retrieval['matches']}
             lines = []
             used = []
@@ -364,6 +455,16 @@ class Answerer:
                 answer += "\n\nThe evidence supports only part of your question. Missing information for: " + "; ".join(gate['missing_question_spans']) + "."
             if any(label not in used for label in re.findall(r'\[(S\d+)\]', answer)):
                 raise OutputValidationError("Answer contains an unknown citation identifier.")
+            if self.synthesize:
+                result["prompt_versions"].append("synthesis_v1")
+                encoder = self.retriever.embedder if isinstance(self.retriever, Retriever) else None
+                answer = synthesize_answer(call, question, selected, result, answer, encoder)
+            if weak_prose and gate["coverage"] == "full":
+                result["coverage"] = "passage_match"
+            if related:
+                result["coverage"] = "related_only"
+                return finish("partial_answer", "I could not verify the exact procedure. "
+                              "The following related guidance may help.\n\n" + answer)
             return finish("partial_answer" if gate['coverage'] == 'partial' else "answered", answer)
         except ModelServiceError as exc:
             return finish("model_error", str(exc))

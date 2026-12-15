@@ -21,7 +21,9 @@ def main():
         root = local_root(args.local_dir)
         if args.command == "download-model":
             from cedo.embeddings import download_model
+            from cedo.reranking import download_reranker
             result = download_model(root)
+            result["reranker"] = download_reranker(root)
         elif args.command == "status":
             from cedo.store import Store
             result = Store(root).status()

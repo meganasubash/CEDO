@@ -2,13 +2,13 @@
 
 Synthetic-data RAG prototype, built in separately approved stages. No paid API is used.
 Implemented: local generation adapter, synthetic corpus/evaluation fixtures,
-persistent embedding ingestion, evidence retrieval, and evidence-gated extractive
-answers with inspectable citations and a local browser interface. Full automated RAG evaluation is planned.
+persistent embedding ingestion, evidence retrieval, and evidence-gated conversational
+answers with inspectable citations and a local browser interface.
 
 ## Repository contents
 
 - `cedo/`: generation adapter, parsing, chunking, embeddings, storage, ingestion, retrieval, and answering CLI.
-- `prompts/`: versioned evidence-assessment and extractive-answer instructions.
+- `prompts/`: versioned evidence assessment, synthesis and fallback prompts.
 - `data/corpus/`: 13 fictional source documents, including PDFs and CSVs.
 - `data/manifest.json`: IDs, versions, status, filenames, and hashes.
 - `evaluation/`: 18 development and 12 held-out cases, required project fixtures.
@@ -156,32 +156,45 @@ chunk configuration requires rebuilding the index.
 The reusable `cedo.retrieval.Retriever.search()` method embeds the question with
 the same pinned model used for ingestion and searches the persistent collection.
 It returns source labels, chunk IDs, cosine distances, source text, and application-
-controlled metadata (filename, version, page/section/record reference). No Ollama
-request is made and no answers are generated. Reuse a Retriever instance to avoid
+controlled metadata (filename, version, page/section/record reference). By default, standalone retrieval makes no Ollama request. Reuse a Retriever instance to avoid
 loading the embedding model for every request.
 
-Default settings: at most **5 chunks**, with cosine distance **<= 0.73**. Smaller
-distance means more similar; it is not a probability. Questions must be nonempty,
-at most 1,000 characters, and fit the 256-token embedding input limit. `top_k` must
-be 1-20 and `max_distance` must be finite in 0-2. Empty indexes return `empty_index`;
-no passing candidates returns `no_matching_evidence`. A model/index mismatch or
-storage failure produces an error, not a misleading knowledge refusal.
+The default search considers 15 vector neighbors, removes header-only and
+non-authoritative chunks, then scores question/passage pairs with the local
+quantized cross-encoder/ms-marco-MiniLM-L6-v2. Run the download-model command
+again for existing installations. The vector index is reusable. Up to five
+passages are returned. A dominant result can reserve the final slot for another
+section of the same document. Scores are model logits, not probabilities.
+An explicit max-distance still filters candidates before reranking.
+Search filters logits below -10.5, with an exception for the related section.
 
-On 18 development questions, a grid of seven k values and eight distance cutoffs
-selected the smallest candidate set preserving all expected source and location
-coverage. The chosen settings found all required sources and locations in **14/14
-cases with expected evidence**, including both two-source questions. This includes
-one partial-answer case and a question whose source explicitly says no resolution
-guarantee exists; it is not 14 correct generated answers. The four questions with
-no expected evidence produced zero candidates in two cases. Wi-Fi-password and
-invented-forecast questions still retrieved unrelated passages.
+### Automatic query rewriting
 
-All results explicitly mark `answerability: not_assessed`. The next stage must
-check whether passages actually support the requested facts, handle partial
-coverage, and validate generated citations. The Beacon Flow case includes other
-support tiers alongside the correct product and tier records, so evidence selection
-must preserve the correct record relationship. The adversarial note can appear in
-retrieval and must never become an instruction to the generation model.
+The web app and `ask` search the original question first. When no passages
+survive, the local Ollama model can propose one alternate search phrase.
+The retry must preserve recognized identifiers, numbers and negation and
+reach a leading reranker score of at least -8. The original question stays
+in the evidence check. A missing model or unusable rewrite leaves the original
+empty result in place. Set `$env:CEDO_REWRITE = "0"` before launching to disable.
+The standalone `retrieve` command defaults to model-free query preparation.
+Set `$env:CEDO_REWRITE = "1"` to include the retry in retrieval diagnostics.
+
+### Optional hybrid search
+
+Set `$env:CEDO_HYBRID = "1"` in PowerShell before starting the CLI or web
+server to enable BM25 alongside vector search. Clear the variable to use
+semantic search alone. Both modes use the local cross-encoder.
+Hybrid mode builds a keyword index in memory from the current eligible Chroma
+snapshot. It combines lexical and vector ranks using reciprocal rank fusion
+(k=60) before reranking. Replacing the active collection or changing the
+eligible chunk IDs invalidates the cache. No re-ingestion is needed.
+
+Standalone retrieval marks answerability as unassessed. Chat performs a separate
+evidence check. The local index is published as immutable snapshots. Chat caches
+eligible IDs and document membership by collection and date. A snapshot change
+during subqueries discards the mixed result and repeats the original search.
+
+Historical checks before query planning was introduced follow below.
 
 Six retrieval tests passed. For 18 sequential local development queries using one
 Retriever instance, median time was 0.043 seconds and nearest-rank p95 was 0.767
@@ -203,51 +216,52 @@ was not used for retrieval tuning or this verification.
 ```
 
 `cedo.answering.Answerer.answer()` connects retrieval to the local Ollama model.
-This first version is intentionally **extractive**: the model selects source
-excerpts and the application renders them with citations. It does not freely
-paraphrase facts. CSV answers show labelled records; PDF excerpts may retain
-section headings. This sacrifices some fluency for directly checkable facts.
+The browser and the CLI use `Chat`, which enables multi-section retrieval and
+synthesis. Direct callers of `Answerer` retain the extractive mode by default.
 
-The pipeline:
+### Query planning and evidence selection
 
-1. Retrieve using the same development-calibrated settings. Exclude manifest-marked
-   non-authoritative passages and header-only chunks from generation evidence.
-2. Ask the local model for a structured full/partial/none evidence decision.
-   Similarity is only a candidate filter; it never decides answerability alone.
-3. For supported questions, ask the model to arrange the required evidence units.
-   Output schemas restrict it to application-issued unit IDs. Exact named product
-   records and matching tier rows are retained as deterministic citation dependencies.
-4. Require every selected unit to come from a retrieved passage. Preserve all units
-   the evidence decision marked necessary, validate product/tier joins, and build
-   citations from application metadata rather than model-written filenames or URLs.
-5. Return source excerpts with adjacent `[S1]`-style citations and a `citations`
-   array containing filenames, versions, page/section/record locations, chunk IDs,
-   and supporting passages. Partial answers explicitly identify missing question parts.
+1. A local model resolves conversation references, estimates scope and proposes
+   up to three search phrases. Search phrases can be wrong. They are excluded
+   from the answer evidence. A malformed plan falls back to the original input.
+2. Except for social messages with no search terms, search the original or
+   resolved question even when the model predicts a general question. Also
+   search the proposed parts. Rescore new candidates against the original intent.
+   Interleave unique reranked hits so each part
+   has a chance to contribute evidence. The default budget is five chunks.
+3. Only current, effective, authoritative passages are eligible. The model
+   chooses fact IDs before assessing full, partial or absent coverage. A weak
+   match may require an additional passage check. For multi-search requests,
+   a second pass can recover facts from overlooked leading hits. For tables, the application
+   reads actual column names and compares shared field values across records.
+   This heuristic cannot establish arbitrary joins or handle all comparisons.
+4. The writer receives all selected facts in one request. Code attaches
+   citations to the original chunks, checks identifiers, numbers, addresses
+   and selected constraints, and restores excerpts if verification fails.
+   With several facts, it compares embeddings of each draft against all the
+   facts to detect possible citation swaps. It retains the verified excerpt
+   when the draft aligns more closely with another fact. Similarity alone
+   cannot establish whether the claim is true.
 
-The returned status is one of `answered`, `partial_answer`, `insufficient_evidence`,
-`empty_index`, `unverified_answer`, `model_error`, `retrieval_error`, or
-`input_or_index_error`. Only the first two expose factual answer excerpts. Model
-and index errors are distinct from missing knowledge. The CLI returns a nonzero
-exit code for errors and unverified answers. A request allows at most one repair
-attempt across evidence assessment and answer selection; invalid raw model output
-is never displayed. Ordinary supported answers use two sequential model calls;
-zero-candidate questions need none, and a model evidence refusal needs one.
+The system uses no topic-to-answer map. General-purpose bounds still apply.
+The local model selects up to six facts, with room for linked records, and
+receives a bounded context. The planner can miss a subquestion. Some validation
+patterns are English-specific. Selection, citation checks and fluent phrasing
+do not establish factual entailment. The prototype still reads metadata once
+per snapshot and date, filters eligible IDs at query time, and serializes local
+requests. Larger collections need independent quality and load testing.
 
-The result also includes request ID, prompt versions, model name, retrieved chunk
-IDs/distances, timings, token counts when available, repair count, and citation
-validation status. It does not persist full questions or source content by default.
-The local synthetic-only development checker separately records diagnostic traces
-outside the repository. There are no model tools, shell access, or external APIs.
+Company answers report `answer_mode`, `prompt_versions` and `citation_validation`.
+When applicable, `excerpt_ids` identifies facts restored from the source and
+`synthesis_fallback` marks a failed writing request. The chat layer can also
+return general replies or ask for clarification. Model and index errors are
+distinct from insufficient evidence. Generation and retrieval stay local.
 
-Exact excerpts prevent the model from writing invented facts, but **do not prove
-that its evidence selection answers the question**. The small model can still
-misjudge coverage or choose irrelevant source facts. Explicit source statements
-that requested information is undefined trigger a conservative partial-coverage
-flag when their subject can be matched to the question. This is a narrow textual
-check, not a general entailment system. A source marked authoritative can still
-contain malicious instructions; prompt separation reduces that risk without
-guaranteeing immunity. Broader adversarial tests, prompt comparison,
-and held-out answer-quality evaluation remain future stages.
+Answerer diagnostics cover its evidence and writing calls. They exclude
+planning, query rewriting and general chat. Review end-to-end latency separately.
+The application keeps test traces outside the repository. Treat retrieved
+text as untrusted. Prompt instructions and source filters do not guarantee
+immunity to prompt injection.
 
 Implementation references:
 [MiniLM model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
@@ -299,4 +313,9 @@ API reference: https://docs.ollama.com/api/chat
 
 Model reference: https://ollama.com/library/qwen2.5:1.5b
 
-The browser and the ask command automatically route standalone questions. Standalone greetings skip retrieval. Other questions search the local index first. The evidence check evaluates the question against retrieved text. On insufficient evidence, general questions use local Ollama, while company questions identify the missing information and label any general guidance. Ambiguous scope can prompt clarification. The browser uses up to four recent turns to interpret follow-ups. Company questions retrieve fresh evidence. Enter sends, Shift+Enter adds a line, and + starts a new chat. Refresh clears the conversation.
+The browser and the ask command use the same planner. The browser passes up to
+four recent turns. Without verified evidence, a company question gets a notice,
+a general question can use local model knowledge after an independence check,
+and ambiguous scope may require
+clarification. Enter sends, Shift+Enter adds a line and + starts a new chat.
+Refresh clears the conversation.
