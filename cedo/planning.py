@@ -14,7 +14,7 @@ def plan_question(generator, question, history):
                   "follow": {"type": "boolean"}, "standalone": query,
                   "searches": {"type": "array", "items": query, "maxItems": 3}},
               "required": ["scope", "follow", "standalone", "searches"]}
-    prompt = (REPO / "prompts/plan_v1.txt").read_text(encoding="utf-8")
+    prompt = (REPO / "prompts/plan_v2.txt").read_text(encoding="utf-8")
     turns = list(history)[-4:]
     while True:
         data = json.dumps({"history": turns, "message": question}, ensure_ascii=False)

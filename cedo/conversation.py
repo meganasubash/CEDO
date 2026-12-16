@@ -18,6 +18,7 @@ def preserves_details(source, reply):
     def literals(value):
         words = "zero one two three four five six seven eight nine ten".split()
         value = re.sub(r"\b(?:" + "|".join(words) + r")\b", lambda m: str(words.index(m[0].lower())), value, flags=re.I)
+        value = re.sub(r"(?<=\d),(?=\d{3}\b)", "", value)
         return {match.rstrip(".,;") for match in LITERALS.findall(value)}
     def qualifiers(text):
         # Preserve rate denominators and compound time units in policy data.
@@ -71,13 +72,46 @@ def mismatched_claims(facts, claims, embedder):
     return mismatched
 
 
-def synthesize_answer(call, question, selected, result, fallback, embedder=None):
+def paragraphs_by_source(selected):
+    """Keep linked prose together without merging citations or table rows."""
+    grouped = {}
+    for unit in selected:
+        key = (unit["source_label"], unit["id"] if unit.get("record") else None)
+        if key in grouped:
+            grouped[key]["text"] += " " + unit["text"]
+        else:
+            grouped[key] = dict(unit)
+    return list(grouped.values())
+
+
+def synthesize_answer(call, question, selected, result, fallback, embedder=None, checks=None,
+                      *, refine=False):
+    """Try a connected paragraph, then retry rejected prose at sentence level."""
+    if not refine and checks is not None:
+        selected = paragraphs_by_source(selected)
+    if not refine or checks is None or all(u.get("record") for u in selected):
+        return _write(call, question, selected, result, fallback, embedder, checks, "synthesis_v1")
+    draft = _write(call, question, paragraphs_by_source(selected), result, fallback,
+                   embedder, checks, "synthesis_v4")
+    if result.get("answer_mode") == "conversational" or result.get("synthesis_fallback"):
+        return draft
+    result["sentence_retry"] = True
+    for key in ("excerpt_ids", "misaligned_ids", "unsupported_rewrites", "formatted_records"):
+        if key in result:
+            result.setdefault("paragraph_checks", {})[key] = result.pop(key)
+    return _write(call, question, selected, result, fallback, embedder, checks, "synthesis_v1")
+
+
+def _write(call, question, selected, result, fallback, embedder, checks, version):
     """Generate a single narrative. Bind claims back to the approved excerpts."""
     from cedo.config import REPO
 
     facts = {u["id"]: display_fact(u) for u in selected}
-    payload = {"question": question, "facts": facts}
-    prompt = (REPO / "prompts/synthesis_v1.txt").read_text(encoding="utf-8")
+    payload = {"facts": facts}
+    if version == "synthesis_v1":
+        payload = {"question": question, "facts": facts}
+    result.setdefault("prompt_versions", []).append(version)
+    prompt = (REPO / "prompts" / (version + ".txt")).read_text(encoding="utf-8")
     schema = {"type": "object", "properties": {k: {"type": "string"} for k in facts},
               "required": list(facts), "additionalProperties": False}
     try:
@@ -113,6 +147,10 @@ def synthesize_answer(call, question, selected, result, fallback, embedder=None)
                 reply = source
         if unit["id"] in mismatched or not preserves_details(checked_source, reply):
             result.setdefault("excerpt_ids", []).append(unit["id"])
+            reply = source
+        if (checks is not None and reply.strip() != source
+                and not (checks.supports(source, reply) and checks.supports(reply, source))):
+            result.setdefault("unsupported_rewrites", []).append(unit["id"])
             reply = source
         rewritten |= reply.strip() != source
         paragraphs.setdefault(label, []).append(reply.strip())

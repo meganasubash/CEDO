@@ -196,13 +196,13 @@ def passage_choices(matches, units, *, include_related=True):
     return choices
 
 
-def review_parts(call, question, gate, units, matches, result):
+def review_parts(call, question, gate, units, matches, result, *, leaders_only=True):
     """Recheck overlooked search leaders without promoting a refusal or trusting a rewrite."""
     chosen = set(gate["evidence_ids"])
     if not chosen or len(chosen) >= 6:
         return
     covered = {u["source_label"] for u in units if u["id"] in chosen}
-    leaders = {m["source_label"] for m in matches if m.get("search_leader")}
+    leaders = {m["source_label"] for m in matches if not leaders_only or m.get("search_leader")}
     remaining = {u["id"]: u["text"] for u in units if u["source_label"] in leaders - covered}
     if not remaining:
         return
@@ -222,7 +222,8 @@ def review_parts(call, question, gate, units, matches, result):
 
 
 class Answerer:
-    def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False):
+    def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False, checks=None):
+        self.checks = checks
         self.synthesize = synthesize
         self.retriever = retriever if retriever is not None else Retriever(root)
         self.generator = generator if generator is not None else OllamaGenerator()
@@ -320,7 +321,16 @@ class Answerer:
                                                          missing_question_spans=[])), units, question)
                 else:
                     weak_prose = False
-            if self.synthesize:
+            if self.synthesize and self.checks is not None:
+                from cedo.evidence import assess, complete_evidence
+                gate = assess(call, self.checks, self.retriever.reranker, question, searches,
+                              matches, units, labels, result)
+                if gate["evidence_ids"]:
+                    complete_evidence(call, self.retriever.reranker, question, gate, units, labels, result, self.checks, matches)
+                if gate["coverage"] == "unclear":
+                    result["coverage"] = "unclear"
+                    return finish("clarify", "Could you specify which subject or situation you mean?")
+            elif self.synthesize:
                 best = matches[0]
                 result["company_context"] = bool(required_records or any(m.get("rerank_score", 0) > 0 for m in matches))
                 weak = best.get("rerank_score", 0) < -4 and not any(
@@ -451,14 +461,18 @@ class Answerer:
             result["citation_validation"] = "passed_exact_source_excerpts"
             result["missing_question_spans"] = gate['missing_question_spans']
             answer = "\n\n".join(lines)
-            if gate['coverage'] == 'partial':
+            if gate["coverage"] == "partial" and not gate["missing_question_spans"]:
+                answer += "\n\nThe evidence supports only part of your question."
+            elif gate['coverage'] == 'partial':
                 answer += "\n\nThe evidence supports only part of your question. Missing information for: " + "; ".join(gate['missing_question_spans']) + "."
             if any(label not in used for label in re.findall(r'\[(S\d+)\]', answer)):
                 raise OutputValidationError("Answer contains an unknown citation identifier.")
             if self.synthesize:
-                result["prompt_versions"].append("synthesis_v1")
                 encoder = self.retriever.embedder if isinstance(self.retriever, Retriever) else None
-                answer = synthesize_answer(call, question, selected, result, answer, encoder)
+                answer = synthesize_answer(call, question, selected, result, answer, encoder, self.checks, refine=True)
+                if self.checks is not None and gate["coverage"] == "partial":
+                    body, _, _ = answer.partition("\n\nThe evidence supports only part")
+                    answer = body + "\n\nI could verify these details, but the documents may not cover the whole request."
             if weak_prose and gate["coverage"] == "full":
                 result["coverage"] = "passage_match"
             if related:

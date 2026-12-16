@@ -25,6 +25,17 @@ MAX_QUESTION_CHARS = 1000
 def body_lines(match):
     meta = match["metadata"]
     lines = match["text"].split("\n", 2)[-1].splitlines()
+    if meta.get("page"):
+        # A PDF can repeat its title between a banner and a metadata line.
+        # Dropping just the title would splice disjoint excerpts together.
+        for i, line in enumerate(lines[:4]):
+            if (line.strip() == meta["title"] and i + 1 < len(lines)
+                    and meta.get("document_id") and meta.get("effective_date")
+                    and meta["document_id"] in lines[i + 1]
+                    and meta["effective_date"] in lines[i + 1]):
+                lines = lines[i + 2:]
+                break
+        return [line.strip() for line in lines if line.strip()]
     lines = [line.strip() for line in lines if line.strip() and line.strip() != meta["title"]]
     if meta.get("section") == meta["title"] and not meta.get("record_id"):
         # Identify a leading block of key/value metadata by its actual values.

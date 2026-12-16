@@ -24,6 +24,8 @@ def main():
             from cedo.reranking import download_reranker
             result = download_model(root)
             result["reranker"] = download_reranker(root)
+            from cedo.verification import download_checks
+            result["evidence_models"] = download_checks(root)
         elif args.command == "status":
             from cedo.store import Store
             result = Store(root).status()

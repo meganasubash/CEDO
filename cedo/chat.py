@@ -3,6 +3,7 @@ import os
 import json
 
 from cedo.answering import Answerer
+from cedo.verification import EvidenceChecks
 from cedo.config import REPO
 from cedo.retrieval import Retriever
 from cedo.generation import OllamaGenerator, ModelServiceError
@@ -19,7 +20,8 @@ class Chat:
     def company(self):
         if self._company is None:
             retriever = Retriever(self.root, expand=True, rewrite=os.getenv("CEDO_REWRITE", "1") == "1")
-            self._company = Answerer(retriever=retriever, generator=self.generator, synthesize=True)
+            self._company = Answerer(retriever=retriever, generator=self.generator, synthesize=True,
+                                     checks=EvidenceChecks(self.root))
         return self._company
 
     def answer(self, question, *, history=(), **settings):
@@ -27,21 +29,29 @@ class Chat:
             return dict(status="input_or_index_error", answer="Enter a question of 1-1,000 characters.", citations=[])
         try:
             resolved, scope, hints = plan_question(self.generator, question, history)
+            result = {}
             if scope != "social" or hints:
                 if hints:
                     settings["searches"] = hints
                 result = self.company.answer(resolved, **settings)
-                result["prompt_versions"] = ["plan_v1", *result.get("prompt_versions", [])]
+                result["prompt_versions"] = ["plan_v2", *result.get("prompt_versions", [])]
                 if result["status"] not in {"insufficient_evidence", "empty_index"}:
-                    return dict(result, scope="company")
+                    return dict(result, scope="unclear" if result["status"] == "clarify" else "company")
                 if scope == "general" and not result.get("company_context"):
                     # A retrieval refusal does not authorize guessing local facts.
-                    result["prompt_versions"].append("independent_v1")
-                    prompt = (REPO / "prompts/independent_v1.txt").read_text(encoding="utf-8")
+                    result["prompt_versions"].append("independent_v2")
+                    prompt = (REPO / "prompts/independent_v2.txt").read_text(encoding="utf-8")
                     schema = {"type": "object", "properties": {"independent": {"type": "boolean"}},
                               "required": ["independent"], "additionalProperties": False}
+                    if result.get("retrieved_chunks"):
+                        # A nearby passage may be coincidental. Ask the model
+                        # to identify the request before it decides scope.
+                        schema["properties"] = {"task": {"type": "string"}, **schema["properties"]}
+                        schema["required"].insert(0, "task")
+                        prompt += (" First describe the task. A personal workplace situation or "
+                                   "an organization-specific question is never independent.")
                     check = self.generator.generate(prompt, json.dumps({"question": resolved}),
-                                                    response_schema=schema, max_tokens=24, keep_alive="2m")
+                                                    response_schema=schema, max_tokens=100, keep_alive="2m")
                     if json.loads(check.text)["independent"] is not True:
                         scope = "company"
                 if scope == "company" or result.get("company_context"):
@@ -54,7 +64,9 @@ class Chat:
             prompt = (REPO / "prompts/general_v1.txt").read_text(encoding="utf-8")
             reply = self.generator.generate(prompt, resolved, max_tokens=512, keep_alive="2m")
             return dict(status="answered", scope="general", answer=reply.text, citations=[],
-                        prompt_versions=["plan_v1", "general_v1"], model=reply.model)
+                        retrieved_chunks=result.get("retrieved_chunks", []),
+                        prompt_versions=[*result.get("prompt_versions", ["plan_v2"]), "general_v1"],
+                        model=reply.model)
         except ModelServiceError as exc:
             return dict(status="model_error", answer=str(exc), citations=[])
         except (KeyError, ValueError, TypeError):

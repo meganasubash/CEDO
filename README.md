@@ -229,22 +229,40 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    search the proposed parts. Rescore new candidates against the original intent.
    Interleave unique reranked hits so each part
    has a chance to contribute evidence. The default budget is five chunks.
-3. Only current, effective, authoritative passages are eligible. The model
-   chooses fact IDs before assessing full, partial or absent coverage. A weak
-   match may require an additional passage check. For multi-search requests,
-   a second pass can recover facts from overlooked leading hits. For tables, the application
-   reads actual column names and compares shared field values across records.
-   This heuristic cannot establish arbitrary joins or handle all comparisons.
-4. The writer receives all selected facts in one request. Code attaches
-   citations to the original chunks, checks identifiers, numbers, addresses
-   and selected constraints, and restores excerpts if verification fails.
-   With several facts, it compares embeddings of each draft against all the
-   facts to detect possible citation swaps. It retains the verified excerpt
-   when the draft aligns more closely with another fact. Similarity alone
-   cannot establish whether the claim is true.
+3. Only current, effective, authoritative passages are eligible. A local
+   RoBERTa question-answering model estimates the best answer span against
+   its no-answer score. The application combines this margin with passage
+   relevance, ranks individual sentences and considers the strongest matches
+   for planned searches. These are ranking heuristics, not calibrated
+   confidence probabilities. Related table rows can enter via shared fields.
+4. The evidence model prompt asks for coverage and supporting fact IDs.
+   A separate applicability check reviews weak matches for differences in
+   the situations described. Unclear questions can trigger clarification.
+5. After a supported selection, the coverage review can revisit omitted
+   sentences in the same passage and other eligible excerpts. It identifies
+   an unanswered part of the original question. The application compares
+   whole passages against that part and uses the local span reader to
+   locate supporting statements. A generated gap cannot create a citation.
+   The review cannot convert an abstention into an answer.
+6. The writer groups selected prose by source and edits each paragraph in
+   context. Table rows retain their own field checks. The application
+   assigns citation labels, checks literal details and compares each
+   proposed paraphrase with its source in both directions using DeBERTa.
+   For shared quantities, the verifier can also compare the surrounding
+   wording after masking the longest matching numeric phrase. If no
+   paragraph rewrite survives, the writer gets one sentence-level attempt.
+   Failed checks restore the original evidence. Extra review and retries
+   increase response time. Some valid rewrites are rejected, and these
+   checks can still miss unsupported details.
+
+Run `python -m cedo download-model` after upgrading. The new pinned ONNX
+models are `onnx-community/roberta-base-squad2-ONNX` and
+`Xenova/nli-deberta-v3-xsmall`. Their quantized weights total about 213 MB.
+They live in the external runtime folder. The embedding model and stored
+vectors are unchanged. Inference runs locally.
 
 The system uses no topic-to-answer map. General-purpose bounds still apply.
-The local model selects up to six facts, with room for linked records, and
+The chat model selects up to ten facts, including linked records, and
 receives a bounded context. The planner can miss a subquestion. Some validation
 patterns are English-specific. Selection, citation checks and fluent phrasing
 do not establish factual entailment. The prototype still reads metadata once
