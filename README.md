@@ -319,6 +319,65 @@ Implementation references:
 [MiniLM model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 and [Chroma persistent client](https://cookbook.chromadb.dev/core/clients/).
 
+## Local guardrails
+
+The browser and the CLI ask command check the question and recent conversation
+before planning. The HTTP endpoint accepts a UTF-8 JSON object with a question
+and optional history. It rejects duplicate fields, unrecognized fields, invalid
+text and excessive input. The body limit is 16 KiB. The history limit is four
+turns. Invalid requests receive HTTP 400. A safety refusal returns HTTP 200
+with `status=blocked`, an explanation and no citations. The UI excludes these
+turns from subsequent model context. The browser still shows the user's original
+message, so use only synthetic inputs.
+
+Pattern checks run locally using Python's standard library.
+They scan normalized text for common instruction overrides, role markers,
+credential formats, explicit sensitive assignments and restricted labels.
+Business questions still use semantic routing and retrieval. Ordinary requests
+for account help and policy explanations can proceed.
+
+The semantic disclosure check reuses the local MiniLM encoder. It compares
+message segments with descriptions of private and public intent. The starting
+thresholds are cosine similarity of at least 0.36 for private intent and a
+margin of at least 0.06 over public intent. They are heuristics calibrated
+on a small local sample. The check covers current and prior questions and
+conversation-resolved requests. No extra Ollama call is needed. Local embedding
+inference adds work, particularly for longer histories.
+
+The generator keeps user data separate from the system role. Credential
+patterns are checked before transmission to local Ollama. Treat prompt
+templates as public configuration and never place secrets in them.
+The output checks compare normalized seven-word sequences across template
+files and check longer answer and citation segments against template
+embeddings at cosine similarity 0.78. Template vectors are cached in memory.
+Restart the web server after modifying templates. These checks can miss
+paraphrases, indirect references and other languages. They cannot establish
+whether a past response was a genuine copy without the original transcript.
+
+The parser checks extracted text and manifest metadata before embedding.
+A failed ingestion preserves the last published index. A non-authoritative
+test document may contain instruction examples but is excluded from evidence.
+Retrieval and answer generation also screen stored chunks, including source
+metadata, so a detected unsafe excerpt cannot appear in the citations.
+The final check compares citation labels, metadata and supporting text with
+the retrieved evidence. General replies cannot insert CEDO source markers.
+The web API omits local paths, model diagnostics and internal retrieval traces.
+Use the local CLI for detailed diagnostics.
+
+These are heuristic protections. They can reject benign examples or miss
+novel instructions, disguised secrets, personal data and unmarked confidential
+material. They do not inspect images or provide identity, authorization,
+document permissions, encryption or full data loss prevention. History is
+client supplied and cannot establish user identity or privileges. Keep this
+prototype on localhost with synthetic data.
+
+Run the safety checks from the repository root after installing the embedding model.
+
+~~~powershell
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_guardrails.py
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_prompt_guard.py
+~~~
+
 ## Verify a local setup
 
 Run the status command and check that the index is ready and compatible.

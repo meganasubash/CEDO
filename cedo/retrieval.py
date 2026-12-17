@@ -12,6 +12,7 @@ from cedo.store import Store
 from cedo.hybrid import BM25, fuse
 from cedo.reranking import Reranker
 from cedo.rewriting import rewrite_query
+from cedo.guardrails import safe_source, risk
 
 DEFAULT_TOP_K = 5
 DEFAULT_MAX_DISTANCE = 2.0
@@ -75,7 +76,7 @@ class Retriever:
     def search(self, question, top_k=DEFAULT_TOP_K, max_distance=DEFAULT_MAX_DISTANCE):
         start = time.perf_counter()
         result = self._search(question, top_k, max_distance)
-        if not self.rewrite or result["status"] != "no_matching_evidence":
+        if risk(question) or not self.rewrite or result["status"] != "no_matching_evidence":
             return result
 
         # The first search has released the index lock before Ollama runs.
@@ -228,8 +229,7 @@ class Retriever:
                 available[key]["rrf_score"] = score
             available = {key: available[key] for key, _ in fused}
         result["retrieval_mode"] = "hybrid" if self.hybrid else "semantic"
-        candidates = [m for m in available.values() if m["metadata"].get("authoritative", True)
-                      and has_content(m)]
+        candidates = [m for m in available.values() if safe_source(m) and has_content(m)]
         result["matches"] = []
         if candidates:
             if self.reranker is None:

@@ -7,6 +7,7 @@ import time
 import uuid
 
 from cedo.config import REPO
+from cedo.guardrails import blocked, risk, safe_source, valid_answer
 from cedo.conversation import synthesize_answer
 from cedo.generation import ModelServiceError, OllamaGenerator, OutputLimitError
 from cedo.retrieval import body_lines, Retriever, DEFAULT_TOP_K, DEFAULT_MAX_DISTANCE, MIN_RERANK_SCORE
@@ -230,6 +231,9 @@ class Answerer:
         self.generator = generator if generator is not None else OllamaGenerator()
 
     def answer(self, question, *, top_k=DEFAULT_TOP_K, max_distance=DEFAULT_MAX_DISTANCE, searches=()):
+        reason = risk(question)
+        if reason or any(risk(item) for item in searches):
+            return blocked(reason or "invalid")
         start = time.perf_counter()
         result = {"request_id": str(uuid.uuid4()), "status": "unverified_answer", "answer": None,
                   "answer_mode": "extractive", "citations": [], "coverage": "not_assessed",
@@ -239,6 +243,11 @@ class Answerer:
                   "citation_validation": "not_run"}
 
         def finish(status, message=None):
+            if status in ("answered", "partial_answer") and not valid_answer(
+                    message, result["citations"], matches):
+                return blocked("output")
+            if status not in ("answered", "partial_answer"):
+                result["citations"] = []
             result["status"] = status
             if message is not None:
                 result["answer"] = message
@@ -282,10 +291,15 @@ class Answerer:
             result["rewrite_status"] = retrieval["rewrite_status"]
             if retrieval["rewrite_status"] == "rewritten":
                 search_hint["search_query"] = retrieval["search_query"]
-        result["retrieved_chunks"] = [{"chunk_id": m['chunk_id'], "distance": m['distance']} for m in retrieval['matches']]
+        matches = [m for m in retrieval["matches"] if safe_source(m)]
+        result["excluded_non_authoritative_chunks"] = sum(
+            not m["metadata"].get("authoritative", True) for m in retrieval["matches"])
+        result["retrieved_chunks"] = [{"chunk_id": m["chunk_id"], "distance": m["distance"]} for m in matches]
         if retrieval["status"] == "empty_index":
             return finish("empty_index", "The knowledge index is empty. Run ingestion first.")
-        matches = retrieval["matches"]
+        if not matches and retrieval["matches"]:
+            result["company_context"] = True
+            return finish("insufficient_evidence", INSUFFICIENT)
         # Retain structured record matching and join validation for tabular data.
         if self.direct and matches and not any(m["metadata"].get("record_id") for m in matches):
             from cedo.grounded import compose
@@ -300,18 +314,16 @@ class Answerer:
                 return finish("insufficient_evidence", INSUFFICIENT)
             return finish("partial_answer" if result["coverage"] == "partial" else "answered", answer)
         units = make_units(matches)
-        result["excluded_non_authoritative_chunks"] = sum(not m['metadata'].get('authoritative', True) for m in retrieval['matches'])
         if not units:
             result["coverage"] = "none"
             return finish("insufficient_evidence", INSUFFICIENT)
         units, required_records = focus_records(units, question)
         labels = {m["source_label"]: m["metadata"]["title"] + " / " + m["metadata"]["location"]
-                  for m in retrieval["matches"]}
+                  for m in matches}
         payload = {"question": question, **search_hint, "named_records": required_records,
                    "evidence": [{"id": u["id"], "text": u["text"], "context": labels[u["source_label"]]}
                                 for u in units]}
         try:
-            matches = retrieval["matches"]
             weak_prose = (not self.synthesize and matches[0].get("rerank_score", 0) < -4
                           and not any(m["metadata"].get("record_id") for m in matches))
             related = False
@@ -461,7 +473,7 @@ class Answerer:
                 except OutputLimitError:
                     # The gate already approved these IDs. Ordering is optional.
                     selected = validate_selection(json.dumps({"unit_ids": gate["evidence_ids"]}), gate, units, maximum)
-            citations = {m['source_label']: m for m in retrieval['matches']}
+            citations = {m['source_label']: m for m in matches}
             lines = []
             used = []
             for unit in selected:

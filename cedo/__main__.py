@@ -44,7 +44,7 @@ def main():
             from cedo.ingestion import ingest
             result = ingest(args.manifest, root, rebuild=args.command == "rebuild")
         print(json.dumps(result, indent=2))
-        return 1 if result.get("status") in {"failed", "model_error", "retrieval_error", "input_or_index_error", "unverified_answer"} else 0
+        return 1 if result.get("status") in {"blocked", "failed", "model_error", "retrieval_error", "input_or_index_error", "unverified_answer"} else 0
     except Exception as exc:
         print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
         return 1

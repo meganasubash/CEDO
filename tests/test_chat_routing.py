@@ -86,7 +86,7 @@ class ChatRoutingTests(unittest.TestCase):
         self.chat.generator.generate.side_effect = [
             mixed, SimpleNamespace(text='{"intent":"courtesy"}'),
             SimpleNamespace(text="You're welcome.", model="local")]
-        reply = self.chat.answer("Much appreciated!", history=[dict(scope="company")])
+        reply = self.chat.answer("Much appreciated!", history=[dict(scope="company", question="Where?", answer="Here.")])
         self.search.assert_not_called()
         self.assertEqual(reply["scope"], "general")
         self.assertIn("intent_v1", reply["prompt_versions"])
@@ -110,7 +110,7 @@ class ChatRoutingTests(unittest.TestCase):
     def test_empty_followup_rewrite_preserves_search_hint(self):
         self.chat.generator.generate.return_value = SimpleNamespace(text=json.dumps(dict(
             scope="company", follow=True, standalone="", searches=["meal allowance limit"])))
-        self.chat.answer("How much?", history=[dict(scope="company", question="Are meals covered?")])
+        self.chat.answer("How much?", history=[dict(scope="company", question="Are meals covered?", answer="Yes.")])
         self.search.assert_called_once_with("How much?", searches=["meal allowance limit"])
 
     def test_uncertain_public_fallback_clarifies(self):

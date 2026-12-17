@@ -7,6 +7,9 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
+from cedo.guardrails import sensitive
+from cedo.prompt_guard import copied
+
 
 class ModelServiceError(RuntimeError):
     """A runtime failure, distinct from missing knowledge."""
@@ -38,6 +41,10 @@ class OllamaGenerator:
                  max_tokens=160, keep_alive=0) -> GenerationResult:
         if not 1 <= max_tokens <= 512:
             raise ValueError("Output budget must be 1-512 tokens.")
+        # Only instructions live in the system role. Reject credential-like
+        # values even when they originate in a modified local template.
+        if sensitive(system) or sensitive(user):
+            raise ModelServiceError("Sensitive material detected. Request stopped locally.")
         # Qwen's byte-level tokenizer cannot require more tokens than UTF-8 bytes.
         # Leave ample room for its chat template and the bounded JSON response.
         if len((system + user).encode("utf-8")) > 7000:
@@ -79,6 +86,8 @@ class OllamaGenerator:
         text = message.get("content") if isinstance(message, dict) else None
         if data.get("done") is not True or not isinstance(text, str) or not text.strip():
             raise ModelServiceError("Ollama returned an empty or incomplete response.")
+        if sensitive(text) or copied(text, payload["messages"][0]["content"]):
+            raise ModelServiceError("The model response failed safety checks.")
         return GenerationResult(text.strip(), data.get("model", self.model),
                                 round(time.perf_counter() - start, 3), prompt_tokens, completion_tokens)
 

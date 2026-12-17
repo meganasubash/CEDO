@@ -6,15 +6,25 @@ from pathlib import Path
 from threading import Lock
 
 from cedo.chat import Chat
+from cedo.guardrails import input_risk, blocked
 
 PAGE = Path(__file__).with_name("interface.html")
 PORT = 8501
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON field.")
+    return obj
 
 
 def serve(port=PORT):
     assistant = Chat()
     busy = Lock()
     class Handler(BaseHTTPRequestHandler):
+        timeout = 15
+
         def log_message(self, *args):
             pass
 
@@ -39,7 +49,8 @@ def serve(port=PORT):
                 return self.reply(200, PAGE.read_bytes(), True)
             if self.path == "/status":
                 try:
-                    return self.reply(200, assistant.company.retriever.store.status())
+                    status = assistant.company.retriever.store.status()
+                    return self.reply(200, {k: status[k] for k in ("status", "documents", "chunks", "compatible") if k in status})
                 except Exception:
                     return self.reply(503, {"error": "Index unavailable. Check the ingestion command below."})
             self.reply(404, {"error": "Unknown page."})
@@ -50,25 +61,28 @@ def serve(port=PORT):
             if self.path != "/ask":
                 return self.reply(404, {"error": "Unknown request."})
             try:
+                if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError()
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 16384 or self.headers.get_content_type() != "application/json":
                     raise ValueError()
-                data = json.loads(self.rfile.read(length))
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    raise ValueError()
+                data = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
+                if not isinstance(data, dict) or set(data) - {"question", "history"}:
+                    raise ValueError()
                 question = data["question"]
                 history = data.get("history", [])
-                if not isinstance(history, list) or len(history) > 4:
+                reason = input_risk(question, history)
+                if reason == "invalid":
                     raise ValueError()
-                for turn in history:
-                    if not isinstance(turn, dict) or set(turn) != {"question","answer","scope"}:
-                        raise ValueError()
-                    if not all(isinstance(v,str) for v in turn.values()) or turn["scope"] not in {"general","company","unclear"}:
-                        raise ValueError()
+                if reason:
+                    return self.reply(200, blocked(reason))
                 # Bound the serialized context in bytes for the local model.
                 while history and len(json.dumps({"previous_turns":history,"new_message":question},ensure_ascii=False).encode()) > 5300:
                     history = history[1:]
-                if not isinstance(question, str) or not 0 < len(question.strip()) <= 1000:
-                    raise ValueError()
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, RecursionError, TimeoutError):
                 return self.reply(400, {"error": "Enter a question of 1–1,000 characters."})
             if not busy.acquire(blocking=False):
                 return self.reply(429, {"error": "Another question is running. Try again when it finishes."})
@@ -78,7 +92,12 @@ def serve(port=PORT):
                 return self.reply(503, {"error": "The local answering service could not complete this request."})
             finally:
                 busy.release()
-            self.reply(200, result)
+            # Keep model diagnostics and internal retrieval data off the web API.
+            public = {k: result[k] for k in ("status", "scope", "answer", "request_id") if k in result}
+            public["citations"] = [{k: c[k] for k in (
+                "source_label", "title", "location", "filename", "version", "document_id", "supporting_passage"
+            ) if k in c} for c in result.get("citations", [])]
+            self.reply(200, public)
 
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         print(f"CEDO is running at http://127.0.0.1:{port}", flush=True)

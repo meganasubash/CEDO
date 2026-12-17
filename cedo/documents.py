@@ -11,6 +11,7 @@ import re
 
 from pypdf import PdfReader
 
+from cedo.guardrails import risk
 from cedo.config import MAX_FILE_BYTES, MAX_FILES, MAX_PDF_PAGES, MAX_CSV_ROWS, MAX_EXTRACTED_CHARS
 
 
@@ -37,6 +38,10 @@ def load_manifest(path):
         for key in ["document_id", "title", "department", "filename", "version", "effective_date", "status"]:
             if not isinstance(doc.get(key), str) or not doc[key].strip() or len(doc[key]) > 300:
                 raise ValueError(f"Invalid manifest field: {key}")
+        if not isinstance(doc.get("authoritative", True), bool):
+            raise ValueError("Authoritative flag must be a boolean.")
+        if any(risk(value) for value in doc.values() if isinstance(value, str)):
+            raise ValueError("Unsafe source metadata.")
         date.fromisoformat(doc["effective_date"])
         if doc["status"] not in {"current", "superseded"}:
             raise ValueError("Document status must be current or superseded.")
@@ -124,4 +129,9 @@ def parse_document(source_dir, doc):
             passages.append(Passage(clean("\n".join(lines)), heading, {"section": heading}))
     if not passages or sum(len(p.text) for p in passages) > MAX_EXTRACTED_CHARS:
         raise ValueError("No usable text, or extracted text exceeds 1,000,000 characters.")
+    # Scan before chunking so overlapping windows cannot split a disclosure.
+    for passage in passages:
+        reason = risk(passage.location + "\n" + passage.text)
+        if reason and (reason != "instruction" or doc.get("authoritative", True)):
+            raise ValueError("Source failed safety checks. Review it before indexing.")
     return passages, digest
