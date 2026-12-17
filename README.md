@@ -378,6 +378,59 @@ Run the safety checks from the repository root after installing the embedding mo
 & .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_prompt_guard.py
 ~~~
 
+## Evaluation and observability
+
+Run the [evaluation guide](evaluation/README.md) from the repository root.
+A quick retrieval pass needs the local index and ONNX models. A chat pass
+also needs Ollama. Run them sequentially on a memory-constrained laptop.
+
+~~~powershell
+& $cedoPython -B -m cedo.evaluate --split all --retrieval-only
+& $cedoPython -B -m cedo.evaluate --split all
+~~~
+
+Each run writes per-case JSON checkpoints, a Markdown report and a machine-readable
+summary to the local runtime folder under `reports/evaluation/`. Only the synthetic
+questions are submitted to the assistant. Expected labels stay in the scorer.
+These reports contain answers and source excerpts. Keep them out of Git.
+
+### Browser API
+
+The local server listens on 127.0.0.1 port 8501. GET /status returns index
+readiness, compatibility and counts. POST /ask accepts a question and optional
+history (up to four objects containing question, answer and scope). Supply the
+matching Origin header. A successful request returns a request ID, status,
+answer and citations, plus scope when available. A blocked request can also
+have HTTP 200. Check the response status field.
+
+~~~powershell
+$url = 'http://127.0.0.1:8501'
+Invoke-RestMethod "$url/status"
+$body = @{question='How do I request annual leave?'} | ConvertTo-Json
+Invoke-RestMethod "$url/ask" -Method Post -ContentType 'application/json' -Headers @{Origin=$url} -Body $body
+~~~
+
+### Query logs
+
+Each processed chat request writes one JSON line to `logs/queries.jsonl`.
+Two rotated backups limit disk usage. HTTP validation failures before chat
+and standalone retrieval-only runs are outside this trace. Look up a request
+by its response ID. A local CLI query also returns its telemetry object.
+The web API does not return the telemetry object.
+
+~~~powershell
+Get-Content .\logs\queries.jsonl -Tail 10 | ForEach-Object { $_ | ConvertFrom-Json } |
+    Format-Table timestamp_utc,request_id,status,scope,duration_seconds,model_calls,model_errors
+~~~
+
+Logs include elapsed seconds, retrieval time, cosine distance (lower is closer),
+reranker scores (higher is better), citation count, model requests including
+retries, errors and reported input/output token counts. Model time and retrieval
+time can overlap when retrieval rewrites a question. Do not sum them. Missing
+usage counts set `usage_incomplete`. Normal query logs omit message content,
+sources, prompts and error bodies. Evaluation chat requests also appear in
+these logs. Correlate them by request ID. This is local instrumentation only.
+
 ## Verify a local setup
 
 Run the status command and check that the index is ready and compatible.
@@ -390,7 +443,7 @@ The included [evaluation fixtures](evaluation/README.md) are independent of inge
 
 The pipeline runs from documents -> parsing/chunking -> local embeddings -> persistent Chroma
 vectors with text/metadata -> retrieval -> evidence sufficiency -> local generation
--> citation validation -> local browser interface. Evaluation will use the same pipeline.
+-> citation validation -> local browser interface. The chat benchmark runs this same pipeline.
 Changing embedding models requires rebuilding the index.
 
 This fictional-data prototype has no enterprise access controls. Runtime checks do

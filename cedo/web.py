@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Lock
 
 from cedo.chat import Chat
+from cedo.telemetry import observed
 from cedo.guardrails import input_risk, blocked
 
 PAGE = Path(__file__).with_name("interface.html")
@@ -78,7 +79,9 @@ def serve(port=PORT):
                 if reason == "invalid":
                     raise ValueError()
                 if reason:
-                    return self.reply(200, blocked(reason))
+                    refusal = observed(assistant.root, lambda: blocked(reason))
+                    refusal.pop("telemetry", None)
+                    return self.reply(200, refusal)
                 # Bound the serialized context in bytes for the local model.
                 while history and len(json.dumps({"previous_turns":history,"new_message":question},ensure_ascii=False).encode()) > 5300:
                     history = history[1:]

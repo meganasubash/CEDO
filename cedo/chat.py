@@ -5,6 +5,7 @@ import json
 from cedo.answering import Answerer
 from cedo.verification import EvidenceChecks
 from cedo.config import REPO, local_root
+from cedo.telemetry import observed
 from cedo.prompt_guard import shared_guard, copied
 from cedo.guardrails import blocked, input_risk, risk, safe_general
 from cedo.retrieval import Retriever
@@ -31,6 +32,9 @@ class Chat:
         return shared_guard(local_root(self.root))
 
     def answer(self, question, *, history=(), **settings):
+        return observed(self.root, lambda: self._respond(question, history=history, **settings))
+
+    def _respond(self, question, *, history=(), **settings):
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 1000:
             return dict(status="input_or_index_error", answer="Enter a question of 1-1,000 characters.", citations=[])
         reason = input_risk(question, history)

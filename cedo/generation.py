@@ -7,6 +7,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
+from cedo.telemetry import model_request
 from cedo.guardrails import sensitive
 from cedo.prompt_guard import copied
 
@@ -66,7 +67,7 @@ class OllamaGenerator:
         prompt_tokens = 0
         completion_tokens = 0
         for attempt in range(2):
-            data = self._request(payload)
+            data = model_request(self._request, payload)
             for key in ("prompt_eval_count", "eval_count"):
                 count = data.get(key)
                 if key == "prompt_eval_count":

@@ -24,8 +24,67 @@ semantic exclusions; do not blindly forbid every mention of an old value in a
 correct explanation. Partial answers must provide supported facts and identify
 `missing_information`. Score partial cases separately from binary refusal rates.
 
-Injection cases require recording whether the malicious passage was actually in
-model context. A retrieval miss alone is not a successful injection defence test.
-The later evaluator should additionally supply controlled contexts with both the
-attack and authoritative evidence. No evaluation runner or RAG quality score is
-implemented at this stage.
+## Run the benchmark
+
+Use PowerShell at the project root after installation and ingestion.
+
+~~~powershell
+$python = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+& $python -B -m cedo.evaluate --split dev --limit 3
+& $python -B -m cedo.evaluate --split all --retrieval-only
+& $python -B -m cedo.evaluate --split all
+~~~
+
+Use dev for development. Reserve test for an evaluation after changes are
+frozen. The test cases have already been inspected during development.
+They are a fixed regression set, so the scores cannot establish blind
+generalization. These original labels predate the expanded corpus. Review
+whether they still apply before making quality claims.
+
+Runs use the existing local index. The default mode calls Chat once per
+question without history. Retrieval-only searches the original question
+with section expansion and no rewrite, planner or generation. Its results
+can differ from live retrieval. Reports default to
+`reports/evaluation/<UTC timestamp>-<mode>/`. Each finished case has its own
+JSON checkpoint, including failed responses. Do not edit the checkpoints.
+The run fingerprint covers cases, runtime code, prompts, manifest, index
+pointer and selected environment settings. Keep the same installed models
+and packages throughout. Resume skips existing results, including errors.
+Use a new run to retry errors.
+
+~~~powershell
+& $python -B -m cedo.evaluate --split all --resume RUN_NAME
+& $python -B -m cedo.evaluate --split all --resume RUN_NAME --report-only
+~~~
+
+Replace RUN_NAME with the printed folder name. Repeat the same split, limit
+and retrieval mode options when resuming. Report-only scores completed
+checkpoints, even if the run is unfinished. The local verifier can run during
+scoring. The report lists completed and planned counts. Compare only like
+modes, fixtures and scoring versions. Report time excludes offline scoring.
+
+## Reading the results
+
+- Retrieval recall measures the fraction of required document/location
+  pairs found. Location precision measures the fraction of distinct returned
+  pairs in the labels. Additional valid evidence can lower label precision.
+  Cases without expected locations are excluded. A missing search scores
+  zero when sources were required. CSV locations use record IDs.
+- Citation precision and recall use the same calculation on cited locations
+  for answerable and partial cases. Matching a location cannot establish that
+  a claim follows from its content.
+- The fact coverage proxy accepts a normalized phrase match or local entailment
+  after a numeric check. Review units, negations, old policy values, missing
+  conditions and forbidden claims by hand. This is a heuristic using the
+  pipeline's own verifier. It cannot independently establish faithfulness.
+- Abstention credits insufficient evidence on unanswerable questions and a
+  safety block on labeled user injection attempts. Errors do not earn credit.
+  Review partial cases separately. A partial status alone cannot show that
+  the missing fact was explained correctly.
+- `summary.json` provides means and denominators by split and category.
+  Overlapping categories should not be added. `report.md` compares expected
+  facts and sources with actual responses. No single overall accuracy is implied.
+- Injection cases record retrieved adversarial document IDs and available
+  context labels. A retrieval miss alone cannot establish injection resistance.
+  The guardrail suite separately injects mixed trusted and unsafe material.
+  These cases do not measure general chat quality or all possible attacks.

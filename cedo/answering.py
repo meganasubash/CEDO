@@ -7,6 +7,7 @@ import time
 import uuid
 
 from cedo.config import REPO
+from cedo.telemetry import record_retrieval
 from cedo.guardrails import blocked, risk, safe_source, valid_answer
 from cedo.conversation import synthesize_answer
 from cedo.generation import ModelServiceError, OllamaGenerator, OutputLimitError
@@ -294,7 +295,11 @@ class Answerer:
         matches = [m for m in retrieval["matches"] if safe_source(m)]
         result["excluded_non_authoritative_chunks"] = sum(
             not m["metadata"].get("authoritative", True) for m in retrieval["matches"])
-        result["retrieved_chunks"] = [{"chunk_id": m["chunk_id"], "distance": m["distance"]} for m in matches]
+        record_retrieval(retrieval["duration_seconds"], matches)
+        result["retrieved_chunks"] = [
+            dict(chunk_id=m["chunk_id"], distance=m["distance"], source_label=m["source_label"],
+                 document_id=m["metadata"].get("document_id"), location=m["metadata"].get("location"),
+                 record_id=m["metadata"].get("record_id")) for m in matches]
         if retrieval["status"] == "empty_index":
             return finish("empty_index", "The knowledge index is empty. Run ingestion first.")
         if not matches and retrieval["matches"]:
