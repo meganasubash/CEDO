@@ -1,15 +1,19 @@
 # CEDO local knowledge assistant
 
-Synthetic-data RAG prototype, built in separately approved stages. No paid API is used.
-Implemented: local generation adapter, synthetic corpus/evaluation fixtures,
-persistent embedding ingestion, evidence retrieval, and evidence-gated conversational
-answers with inspectable citations and a local browser interface.
+CEDO answers questions about fictional company documents and shows the passages
+behind each cited answer. It also supports general chat and follow-up questions.
+It runs locally with Ollama, ONNX Runtime and Chroma. No paid API key is required.
+
+The bundled corpus contains 23 files, including 12 PDFs. With all current policies
+effective, ingestion skips one superseded document and indexes 22 documents
+as 96 vector chunks. The ten additional policy circulars take effect on 2026-12-16.
+A machine set to an earlier date excludes those documents until they take effect.
 
 ## Repository contents
 
 - `cedo/`: generation adapter, parsing, chunking, embeddings, storage, ingestion, retrieval, and answering CLI.
 - `prompts/`: versioned evidence assessment, synthesis and fallback prompts.
-- `data/corpus/`: 13 fictional source documents, including PDFs and CSVs.
+- `data/corpus/`: 23 fictional source documents, including PDFs and CSVs.
 - `data/manifest.json`: IDs, versions, status, filenames, and hashes.
 - `evaluation/`: 18 development and 12 held-out cases, required project fixtures.
 - `scripts/`: reproducible corpus and evaluation-fixture generators.
@@ -17,33 +21,45 @@ answers with inspectable citations and a local browser interface.
 - `requirements-data.txt`: optional corpus-generation/inspection dependencies.
 - `.env.example`: configuration reference; not automatically loaded.
 
-Evaluation datasets belong to the project but must never be ingested. One-off runtime
-checks, unit tests, reports, PDF previews, environments, and caches are stored outside
-this repository. Nothing has been published to GitHub yet.
+Evaluation datasets belong to the project but must never be ingested. Run the regression suite after downloading the models and ingesting the corpus.
 
-## Local setup (PowerShell, from the repository root)
+~~~powershell
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests
+~~~
 
-Prerequisites: Python 3.11 and Ollama. Tested with Python 3.11.5 and Ollama client 0.9.2.
-Use `python`; this machine's `py` launcher does not discover Python.
+The retrieval evaluation uses the development split. To run it independently,
+use the same command with `-p test_retrieval.py` appended. Results are written
+to `reports/reranked_verified_dev.json`. The ingestion tests use a temporary copy.
 
-```powershell
-$cedoLocal = Join-Path $env:USERPROFILE 'Downloads\CEDO-local'
-python -m venv (Join-Path $cedoLocal '.venv')
-$cedoPython = Join-Path $cedoLocal '.venv\Scripts\python.exe'
+## Local setup (PowerShell)
+
+Install Python 3.11 and Ollama. Start Ollama, then run the following from the
+repository root. The initial setup downloads models and Python packages. Git
+ignores the local environment, models, vector storage, logs and generated reports.
+
+~~~powershell
+python -m venv .venv
+$cedoPython = (Resolve-Path '.\.venv\Scripts\python.exe').Path
 & $cedoPython -m pip install -r requirements.txt
 ollama pull qwen2.5:1.5b
-```
+& $cedoPython -B -m cedo download-model
+& $cedoPython -B -m cedo ingest
+& $cedoPython -B -m cedo status
+& $cedoPython -B -m cedo.web
+~~~
 
-Start Ollama if the service is unavailable. No environment activation is required.
-Future application dependencies will be pinned when implemented and tested.
-See `data/README.md` for optional corpus regeneration.
+Open [CEDO](http://127.0.0.1:8501) after the server starts. Try asking
+"How do I apply for vacation?" and expand the source to check the instructions.
+Press Ctrl+C in the server terminal to stop it. The corpus is ready to ingest
+without regeneration. See [corpus maintenance](data/README.md) for optional steps.
 
 For the exact tested Windows/Python 3.11 dependency set, install
 `requirements.lock.txt` instead of `requirements.txt`. Chroma 0.6.3, ONNX Runtime
-1.20.1, and NumPy 1.26.4 are pinned after newer native backends crashed on this
-laptop. Do not upgrade them independently without repeating ingestion checks.
+1.20.1, and NumPy 1.26.4 are pinned after newer native backends crashed during
+local testing. Do not upgrade them independently without repeating ingestion checks.
 
-The initial model download requires internet and is approximately 986 MB. Runtime
+The default Ollama model is approximately 986 MB. The embedding, ranking and
+verification models require additional downloads. Runtime
 memory exceeds model file size. Generation uses only `127.0.0.1:11434`, bypasses HTTP
 proxies, and uses CPU inference. The adapter now reserves an 8,192-token context
 with a conservative 7,000-byte input limit and at most 512 output tokens. The
@@ -58,12 +74,13 @@ $env:CEDO_TIMEOUT_SECONDS = '180'
 
 The generation adapter can be imported with `from cedo.generation import OllamaGenerator`.
 
-## Open the browser interface (Step 7)
+## Restart the browser interface
 
 From the CEDO repository, start Ollama and run the following in PowerShell:
 
 ```powershell
-& "$env:USERPROFILE\Downloads\CEDO-local\.venv\Scripts\python.exe" -B -m cedo.web
+$cedoPython = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+& $cedoPython -B -m cedo.web
 ```
 
 Open [the knowledge assistant](http://127.0.0.1:8501). Enter one question and
@@ -74,9 +91,10 @@ The server accepts one generation request at a time and binds to loopback.
 Use Ctrl+C in the launching terminal to stop it. On this prototype the interface
 uses the Python standard library to preserve the pinned dependency environment.
 
-## Ingestion commands (Step 4)
+## Ingestion commands
 
-Run from the repository root, using the external Python environment above:
+For a routine refresh use `ingest`. The commands below are separate operations.
+Run them from the repository root using the local Python environment above.
 
 ```powershell
 & $cedoPython -B -m cedo download-model
@@ -91,12 +109,14 @@ Ingestion does not invoke the answer-generation model or send document text to a
 hosted API. Chroma telemetry is disabled. No Chroma default embedding function is
 used: the application supplies its own vectors.
 
-All runtime files default to `~/Downloads/CEDO-local` (on this laptop,
-`C:\Users\MS994\Downloads\CEDO-local`). Override with `CEDO_LOCAL_DIR` or `--local-dir`:
+Runtime folders default to the repository root. To use a separate directory,
+set CEDO_LOCAL_DIR to an absolute external path for all commands, including
+the web server. The CLI also accepts --local-dir. External roots retain the
+existing `index/` directory name in place of `storage/`.
 
 - `models/all-MiniLM-L6-v2/<revision>/`: pinned tokenizer and CPU ONNX model.
-- `index/chroma-0.6/`: persistent Chroma database, including vectors, text and metadata.
-- `index/active.json`: pointer to the successfully published collection.
+- `storage/chroma-0.6/`: persistent Chroma database, including vectors, text and metadata.
+- `storage/active.json`: pointer to the successfully published collection.
 - `reports/ingestion_latest.json`: latest ingestion result and any per-file failures.
 - `logs/ingestion.jsonl`: content-free ingestion counts/status; bounded to three 1 MB files.
 
@@ -146,7 +166,7 @@ fixture remains indexed as explicitly non-authoritative test evidence; this stag
 does not implement prompt-injection defence. Changing the pinned embedding or
 chunk configuration requires rebuilding the index.
 
-## Inspect retrieved evidence (Step 5)
+## Inspect retrieved evidence
 
 ```powershell
 & $cedoPython -B -m cedo retrieve --question "What is Beacon Flow's support tier and initial response target?"
@@ -203,11 +223,10 @@ process startup and is not a performance benchmark. Manual passage review covere
 the two multi-source cases, Wi-Fi-password near matches, response versus resolution,
 and the adversarial-note case.
 
-Development diagnostics, calibration scripts, test utilities, and review findings
-are stored under `~/Downloads/CEDO-local`, outside the repository. The held-out question set
+Regression tests live in `tests/`. Generated reports stay local. The held-out question set
 was not used for retrieval tuning or this verification.
 
-## Grounded answers (Step 6)
+## Grounded answers
 
 ```powershell
 & $cedoPython -B -m cedo ask --question "How many paid annual leave days does a full-time employee currently receive?"
@@ -229,55 +248,60 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    search the proposed parts. Rescore new candidates against the original intent.
    Interleave unique reranked hits so each part
    has a chance to contribute evidence. The default budget is five chunks.
-3. Only current, effective, authoritative passages are eligible. A local
-   RoBERTa question-answering model estimates the best answer span against
-   its no-answer score. The application combines this margin with passage
-   relevance, ranks individual sentences and considers the strongest matches
-   for planned searches. These are ranking heuristics, not calibrated
-   confidence probabilities. Related table rows can enter via shared fields.
-4. The evidence model prompt asks for coverage and supporting fact IDs.
-   A separate applicability check reviews weak matches for differences in
-   the situations described. Unclear questions can trigger clarification.
-5. After a supported selection, the coverage review can revisit omitted
-   sentences in the same passage and other eligible excerpts. It identifies
-   an unanswered part of the original question. The application compares
-   whole passages against that part and uses the local span reader to
-   locate supporting statements. A generated gap cannot create a citation.
-   The review cannot convert an abstention into an answer.
-6. The writer groups selected prose by source and edits each paragraph in
-   context. Table rows retain their own field checks. The application
-   assigns citation labels, checks literal details and compares each
-   proposed paraphrase with its source in both directions using DeBERTa.
-   For shared quantities, the verifier can also compare the surrounding
-   wording after masking the longest matching numeric phrase. If no
-   paragraph rewrite survives, the writer gets one sentence-level attempt.
-   Failed checks restore the original evidence. Extra review and retries
-   increase response time. Some valid rewrites are rejected, and these
-   checks can still miss unsupported details.
+3. For prose, the local cross-encoder ranks sections within authoritative
+   results against the resolved question. The assembler reserves space for
+   different chunks before adding more sections within its byte budget.
+   The writer receives up to four ranked passages with source locations
+   and the actual question. Search hints are excluded from the prompt.
+4. A single grounded writing request produces prose or an abstention.
+   Before attaching citations, CEDO checks weak sections against the
+   question with a local answer-span reader. For compound questions a
+   strong match to a planned subquery can also qualify. This check is
+   heuristic. A passage can answer a different question about the same topic.
+5. CEDO checks literal values, quoted text and entailment against both the
+   passage and a supporting sentence. If the claim needs adjacent sentences,
+   the application can show the verified pair verbatim instead. The embedding
+   model can recover exact source sentences for rejected claims, using
+   cosine similarity of at least 0.65, or 0.45 with a shared literal. When
+   quantities and contact details are mixed, recovery prioritizes the
+   quantities. These are heuristics. Check the cited document before
+   relying on a policy answer. Diagnostics include `excluded_weak_passages`
+   and `restored_quotes`.
+   Before displaying recovered PDF text, the renderer can remove a separate
+   section heading from a numbered sequence. Full citations are unchanged.
+   A single recovered sentence can retain the original draft wording when
+   details and two-way entailment agree. No second writer is called.
+6. If no draft claim survives verification, the assistant abstains. When
+   the writer reports missing evidence, a separate scope check can allow a
+   public-knowledge question to proceed to general chat. This check can err.
+7. Results containing structured records keep the existing evidence selection,
+   join, coverage and field-validation path. This preserves table relationships
+   while prose-only results use the new writer.
 
 Run `python -m cedo download-model` after upgrading. The new pinned ONNX
 models are `onnx-community/roberta-base-squad2-ONNX` and
 `Xenova/nli-deberta-v3-xsmall`. Their quantized weights total about 213 MB.
-They live in the external runtime folder. The embedding model and stored
+They live under `models/`. The embedding model and stored
 vectors are unchanged. Inference runs locally.
 
 The system uses no topic-to-answer map. General-purpose bounds still apply.
-The chat model selects up to ten facts, including linked records, and
-receives a bounded context. The planner can miss a subquestion. Some validation
+Structured requests can use up to ten facts, including linked records. The planner can miss a subquestion. Some validation
 patterns are English-specific. Selection, citation checks and fluent phrasing
 do not establish factual entailment. The prototype still reads metadata once
 per snapshot and date, filters eligible IDs at query time, and serializes local
 requests. Larger collections need independent quality and load testing.
 
 Company answers report `answer_mode`, `prompt_versions` and `citation_validation`.
-When applicable, `excerpt_ids` identifies facts restored from the source and
+For the structured path, `excerpt_ids` identifies facts restored from the source and
 `synthesis_fallback` marks a failed writing request. The chat layer can also
-return general replies or ask for clarification. Model and index errors are
+return general replies or ask for clarification. A full coverage label means
+no draft sentences were dropped. It cannot prove the answer is complete.
+Model and index errors are
 distinct from insufficient evidence. Generation and retrieval stay local.
 
 Answerer diagnostics cover its evidence and writing calls. They exclude
 planning, query rewriting and general chat. Review end-to-end latency separately.
-The application keeps test traces outside the repository. Treat retrieved
+The application keeps test traces out of Git. Treat retrieved
 text as untrusted. Prompt instructions and source filters do not guarantee
 immunity to prompt injection.
 
@@ -285,47 +309,25 @@ Implementation references:
 [MiniLM model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 and [Chroma persistent client](https://cookbook.chromadb.dev/core/clients/).
 
-## Verification status
+## Verify a local setup
 
-On 2026-12-06, the first real synthetic request returned the correct fact in 14.827
-seconds but omitted its citation. A retry with an explicit citation format passed
-in 38.776 seconds, with 124 input tokens and 22 output tokens. These are individual
-observations, not a benchmark or prompt-comparison study. Three service-failure
-tests passed. Tests and their reports are local development extras outside this repo.
-
-The corpus contains two PDFs (four pages), two CSVs (six records), eight Markdown
-policies, and one adversarial text fixture. Manifest hashes, revision links, source
-references, and CSV relationships passed integrity checks. All PDF pages were
-visually reviewed. Regeneration produced identical bytes. No model evaluation has
-run on the 30 evaluation cases.
-
-Step 4 verification on this laptop: 12 current documents produced 36 normalized
-384-dimensional chunks; the superseded document was excluded. A separate-process
-restart found all 36 chunks. Unchanged ingestion embedded zero chunks and reported
-12 duplicate files. Seven development tests passed, including invalid-file handling,
-token bounds, source references, failure preservation, and an isolated rebuild
-that removed a source and replaced changed content. Reports/tests remain outside
-the repository under `~/Downloads/CEDO-local`.
-
-The first successful ingestion took 15.705 seconds and a fresh-process unchanged
-ingestion took 5.375 seconds. These are single observations, not benchmarks. Measured
-disk use: about 91 MB for the embedding model, 2.14 MB for the active database, and
-456 MB for the Python environment (excluding Ollama, archived experiments, and
-package caches). Peak memory has not been measured. Step 5 development retrieval
-checks are described above; answerability and held-out quality remain untested.
+Run the status command and check that the index is ready and compatible.
+Repeat ingestion without changing any documents to check that existing
+embeddings are reused. Inspect a cited answer against its original document.
+A citation can be traceable even when the passage addresses a different situation.
+The included [evaluation fixtures](evaluation/README.md) are independent of ingestion.
 
 ## Architecture and limitations
 
-Planned flow: documents -> parsing/chunking -> local embeddings -> persistent Chroma
+The pipeline runs from documents -> parsing/chunking -> local embeddings -> persistent Chroma
 vectors with text/metadata -> retrieval -> evidence sufficiency -> local generation
 -> citation validation -> local browser interface. Evaluation will use the same pipeline.
 Changing embedding models requires rebuilding the index.
 
 This fictional-data prototype has no enterprise access controls. Runtime checks do
 not establish retrieval quality, grounding, or prompt-injection resistance. Live
-indexes, model downloads, logs, and generated reports will stay outside the repo.
-The source repository is in Downloads; local runtime storage should stay outside
-synced directories.
+indexes, model downloads, logs, and generated reports are ignored by Git.
+Keep local runtime storage outside synced directories.
 
 API reference: https://docs.ollama.com/api/chat
 

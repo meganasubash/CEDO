@@ -7,14 +7,15 @@ import uuid
 
 from filelock import FileLock
 
-from cedo.config import embedding_signature, local_root
+from cedo.config import REPO, embedding_signature, local_root
 
 
 class Store:
     def __init__(self, root=None):
         import chromadb
         from chromadb.config import Settings
-        self.directory = local_root(root) / "index"
+        runtime = local_root(root)
+        self.directory = runtime / ("storage" if runtime == REPO else "index")
         self.directory.mkdir(parents=True, exist_ok=True)
         self.pointer = self.directory / "active.json"
         self.lock = FileLock(str(self.directory / "ingestion.lock"), timeout=5)

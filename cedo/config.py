@@ -19,9 +19,9 @@ PIPELINE_VERSION = "ingestion-v1"
 
 
 def local_root(value=None):
-    path = Path(value or os.getenv("CEDO_LOCAL_DIR", REPO.parent / "CEDO-local")).expanduser().resolve()
-    if path == REPO or path.is_relative_to(REPO):
-        raise ValueError("Local runtime storage must be outside the CEDO repository.")
+    path = Path(value or os.getenv("CEDO_LOCAL_DIR") or REPO).expanduser().resolve()
+    if path != REPO and path.is_relative_to(REPO):
+        raise ValueError("Use the repository root or a separate external runtime directory.")
     return path
 
 

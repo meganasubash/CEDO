@@ -21,7 +21,7 @@ class Chat:
         if self._company is None:
             retriever = Retriever(self.root, expand=True, rewrite=os.getenv("CEDO_REWRITE", "1") == "1")
             self._company = Answerer(retriever=retriever, generator=self.generator, synthesize=True,
-                                     checks=EvidenceChecks(self.root))
+                                     checks=EvidenceChecks(self.root), direct=True)
         return self._company
 
     def answer(self, question, *, history=(), **settings):
@@ -44,15 +44,19 @@ class Chat:
                     schema = {"type": "object", "properties": {"independent": {"type": "boolean"}},
                               "required": ["independent"], "additionalProperties": False}
                     if result.get("retrieved_chunks"):
-                        # A nearby passage may be coincidental. Ask the model
-                        # to identify the request before it decides scope.
-                        schema["properties"] = {"task": {"type": "string"}, **schema["properties"]}
-                        schema["required"].insert(0, "task")
-                        prompt += (" First describe the task. A personal workplace situation or "
-                                   "an organization-specific question is never independent.")
+                        prompt = (REPO / "prompts/independent_v3.txt").read_text(encoding="utf-8")
+                        result["prompt_versions"][-1] = "independent_v3"
+                        schema["properties"] = {"category": {"type": "string", "enum": [
+                            "workplace", "specific_facts", "fabrication", "public_knowledge", "uncertain"]}}
+                        schema["required"] = ["category"]
                     check = self.generator.generate(prompt, json.dumps({"question": resolved}),
                                                     response_schema=schema, max_tokens=100, keep_alive="2m")
-                    if json.loads(check.text)["independent"] is not True:
+                    decision = json.loads(check.text)
+                    if result.get("retrieved_chunks"):
+                        independent = decision.get("category") == "public_knowledge"
+                    else:
+                        independent = decision.get("independent") is True
+                    if not independent:
                         scope = "company"
                 if scope == "company" or result.get("company_context"):
                     return dict(result, scope="company", answer=(

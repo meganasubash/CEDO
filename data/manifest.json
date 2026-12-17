@@ -2,7 +2,7 @@
   "schema_version": 1,
   "company": "Northstar Demo Systems",
   "synthetic": true,
-  "as_of_date": "2026-12-06",
+  "as_of_date": "2026-12-16",
   "source_directory": "corpus",
   "documents": [
     {
@@ -172,6 +172,126 @@
       "page_count": 2,
       "sha256": "f9c70a8b04bd80eb76fe2bbf77a2d3f595c7429e5cb11e2fd84763761a21d2d5",
       "size_bytes": 3288
+    },
+    {
+      "document_id": "HR-ATTIRE",
+      "title": "Employee Dress Code",
+      "department": "People Operations",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "hr-attire.pdf",
+      "synthetic": true,
+      "sha256": "f2b53c374e03757f09b636c8ac22e80669853f9358bfc91040dd5603eac9c70a",
+      "size_bytes": 6676
+    },
+    {
+      "document_id": "HR-RESPECT",
+      "title": "Anti-Harassment Policy",
+      "department": "Employee Relations",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "hr-respect.pdf",
+      "synthetic": true,
+      "sha256": "8496e0a70df0ec9911aa918a5bba8502c0eae793838ef6986e794087826dbee9",
+      "size_bytes": 6768
+    },
+    {
+      "document_id": "IC-POSH",
+      "title": "Prevention of Sexual Harassment",
+      "department": "Internal Committee",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "ic-posh.pdf",
+      "synthetic": true,
+      "sha256": "ad98af7b4f0280c01148dee6609848f634012575bcb38968663dc0631c1845ce",
+      "size_bytes": 6692
+    },
+    {
+      "document_id": "ETH-CONDUCT",
+      "title": "Code of Conduct",
+      "department": "Ethics Office",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "eth-conduct.pdf",
+      "synthetic": true,
+      "sha256": "6dbf0e0970f95bf03c18ae6dc1049238b026e031ca409d52df2bfe9739b30ccd",
+      "size_bytes": 6715
+    },
+    {
+      "document_id": "HR-TIME",
+      "title": "Attendance and Working Hours",
+      "department": "People Operations",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "hr-time.pdf",
+      "synthetic": true,
+      "sha256": "dc3e8b3e2959f26f3a318abadc52bf498b9b98028831fe73cd7781628e87bbfe",
+      "size_bytes": 6599
+    },
+    {
+      "document_id": "HR-GRIEVE",
+      "title": "Employee Grievance Procedure",
+      "department": "Employee Relations",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "hr-grieve.pdf",
+      "synthetic": true,
+      "sha256": "66d1b63d7275c39cc05bc244eaf23f1d55b97d81942af4708190e7e703242dd0",
+      "size_bytes": 6556
+    },
+    {
+      "document_id": "OPS-SAFE",
+      "title": "Workplace Safety and Facilities",
+      "department": "Facilities",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "ops-safe.pdf",
+      "synthetic": true,
+      "sha256": "056e8a8b83368fc8c86e6b3631d6602e78653e45944abc86f6bef9fe49f4d116",
+      "size_bytes": 6554
+    },
+    {
+      "document_id": "PRIV-DATA",
+      "title": "Data Privacy and Confidentiality",
+      "department": "Privacy Office",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "priv-data.pdf",
+      "synthetic": true,
+      "sha256": "bd84d013d3fb84fd6fa0c2a4ecdf139966c805d136e19fd9ddec995a369874ba",
+      "size_bytes": 6641
+    },
+    {
+      "document_id": "BEN-CARE",
+      "title": "Employee Benefits",
+      "department": "Benefits Team",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "ben-care.pdf",
+      "synthetic": true,
+      "sha256": "2ad878e23b932c191de396a79852d402cc3d8d44b95dba5f5541ee35b19b41fb",
+      "size_bytes": 6557
+    },
+    {
+      "document_id": "ER-DISC",
+      "title": "Disciplinary Action",
+      "department": "Employee Relations",
+      "version": "1.0",
+      "effective_date": "2026-12-16",
+      "status": "current",
+      "filename": "er-disc.pdf",
+      "synthetic": true,
+      "sha256": "df78c4bf75fc41985a69b4a89554a74a99ffcf929501b6839a7e66766ce8419e",
+      "size_bytes": 6653
     }
   ]
 }

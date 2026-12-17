@@ -1,1 +1,2 @@
 data/corpus/* -text
+*.pdf binary

@@ -6,10 +6,10 @@ were used. Sources and labels were authored together for internal consistency.
 
 Only `data/corpus/` is an ingestion input. `data/manifest.json` is metadata outside
 that directory; this README, generator code, evaluation labels, reports, and prompt
-files must never enter the knowledge index. The corpus is fixed as of 2026-12-06.
+files must never enter the knowledge index. The corpus is fixed as of 2026-12-16.
 
-There are 13 sources: eight Markdown files, one text fixture, two text-based PDFs
-(two pages each), and two CSVs. The manifest records IDs, versions, effective dates,
+The 23 sources include eight Markdown files, one text fixture, twelve PDFs
+(34 pages in total), and two CSVs. The manifest records IDs, versions, effective dates,
 current/superseded status, filenames, byte counts, and SHA-256 hashes. Document IDs
 are version-specific; the annual leave versions share a stable policy ID.
 
@@ -37,11 +37,12 @@ python scripts/generate_corpus.py
 python scripts/generate_eval_cases.py
 ```
 
-The generators overwrite only their named outputs and do not delete extra files.
-The external development validator flags unexpected corpus files. PDFs use deterministic metadata; identical
-generation dependencies produce the same bytes. PDF rendering for QA additionally
-requires Poppler. Runtime generation still needs no third-party Python packages.
+The generator rebuilds the 13 original sources and preserves the ten additional
+PDF circulars and their existing manifest entries. Keep the checked-in PDFs
+and manifest together.
+The ingestion loader rejects unlisted files in the corpus directory. The optional
+PDF rendering checks use Poppler. The application dependencies are listed in
+requirements.txt at the repository root.
 
-Development validation utilities and reports are kept outside the main repository
-in the local development extras directory. The included corpus and generators do
-not depend on those utilities.
+Regression checks live in `tests/`. Generated reports stay in the ignored
+`reports/` directory. Only the synthetic source documents belong in `corpus/`.

@@ -9,8 +9,9 @@ logs/
 models/
 tmp/
 reports/
-tests/
+/storage/
+/index/
+/.local-archive/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
-

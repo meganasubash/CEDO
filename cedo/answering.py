@@ -222,7 +222,8 @@ def review_parts(call, question, gate, units, matches, result, *, leaders_only=T
 
 
 class Answerer:
-    def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False, checks=None):
+    def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False, checks=None, direct=False):
+        self.direct = direct
         self.checks = checks
         self.synthesize = synthesize
         self.retriever = retriever if retriever is not None else Retriever(root)
@@ -284,7 +285,21 @@ class Answerer:
         result["retrieved_chunks"] = [{"chunk_id": m['chunk_id'], "distance": m['distance']} for m in retrieval['matches']]
         if retrieval["status"] == "empty_index":
             return finish("empty_index", "The knowledge index is empty. Run ingestion first.")
-        units = make_units(retrieval["matches"])
+        matches = retrieval["matches"]
+        # Retain structured record matching and join validation for tabular data.
+        if self.direct and matches and not any(m["metadata"].get("record_id") for m in matches):
+            from cedo.grounded import compose
+            try:
+                answer = compose(question, matches, self.retriever.reranker, self.checks, call, result,
+                                 self.retriever.embedder, searches=searches)
+            except ModelServiceError as exc:
+                return finish("model_error", str(exc))
+            except (ValueError, TypeError, KeyError):
+                return finish("unverified_answer", "I couldn't verify this answer. Please rephrase it.")
+            if not answer:
+                return finish("insufficient_evidence", INSUFFICIENT)
+            return finish("partial_answer" if result["coverage"] == "partial" else "answered", answer)
+        units = make_units(matches)
         result["excluded_non_authoritative_chunks"] = sum(not m['metadata'].get('authoritative', True) for m in retrieval['matches'])
         if not units:
             result["coverage"] = "none"

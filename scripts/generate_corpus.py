@@ -182,11 +182,18 @@ def main():
         content = (SOURCES / record["filename"]).read_bytes()
         record["sha256"] = hashlib.sha256(content).hexdigest()
         record["size_bytes"] = len(content)
-    (ROOT / "data/manifest.json").write_text(json.dumps({
+    # Keep separately authored sources and their original integrity metadata.
+    path = ROOT / "data/manifest.json"
+    generated = {row["filename"] for row in manifest}
+    if path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8-sig"))
+        manifest.extend(row for row in previous["documents"] if row["filename"] not in generated)
+    as_of = max(["2026-12-06", *(row["effective_date"] for row in manifest)])
+    path.write_text(json.dumps({
         "schema_version": 1, "company": "Northstar Demo Systems", "synthetic": True,
-        "as_of_date": "2026-12-06", "source_directory": "corpus",
+        "as_of_date": as_of, "source_directory": "corpus",
         "documents": manifest}, indent=2) + "\n", encoding="utf-8")
-    print(f"Created {len(manifest)} source files and data/manifest.json")
+    print(f"Updated data/manifest.json with {len(manifest)} sources")
 
 
 if __name__ == "__main__":

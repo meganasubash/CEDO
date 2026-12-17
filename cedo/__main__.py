@@ -1,4 +1,4 @@
-"""Run with python -m cedo; all runtime outputs stay outside the repository."""
+"""Run with python -m cedo; all runtime outputs stay in ignored directories by default."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ def main():
     parser = argparse.ArgumentParser(description="CEDO local knowledge repository")
     parser.add_argument("command", choices=["download-model", "ingest", "rebuild", "status", "retrieve", "ask"])
     parser.add_argument("--manifest", default=str(REPO / "data/manifest.json"))
-    parser.add_argument("--local-dir", help="External runtime root; default ~/Downloads/CEDO-local")
+    parser.add_argument("--local-dir", help="Optional external runtime directory")
     parser.add_argument("--question", help="Question for retrieve or ask")
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--max-distance", type=float, default=None)

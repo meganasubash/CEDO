@@ -7,7 +7,7 @@ main{height:100dvh;min-height:0;display:flex;flex-direction:column;padding:0;ove
 <aside aria-label="CEDO tools"><b aria-label="CEDO">C</b><button id="new" type="button" title="New chat" aria-label="New chat">+</button></aside>
 <main><div class="workspace"><div class="scroll" id="scroll"><header class="intro"><h1>CEDO<span>.</span></h1><p class="subtitle">General questions &amp; indexed documents · Synthetic-data prototype</p></header><section id="thread" aria-label="Conversation"></section><p id="notice" role="status"></p></div><div class="dock"><form><textarea rows="1" required maxlength="1000" id="question" aria-label="Ask a general or company question" placeholder="Ask a general or company question…"></textarea>
 <button id="ask" title="Ask question" aria-label="Ask question" disabled>↑</button></form>
-<p id="status" role="status"></p><details id="manage"><summary>Manage the knowledge index</summary><p>From the CEDO repository, run these PowerShell commands to ingest documents or rebuild the index. Then select Refresh.</p><pre>$python = Join-Path $env:USERPROFILE 'Downloads\CEDO-local\.venv\Scripts\python.exe'
+<p id="status" role="status"></p><details id="manage"><summary>Manage the knowledge index</summary><p>From the CEDO repository, run these PowerShell commands to ingest documents or rebuild the index. Then select Refresh.</p><pre>$python = (Resolve-Path '.\.venv\Scripts\python.exe').Path
 &amp; $python -B -m cedo ingest
 &amp; $python -B -m cedo rebuild</pre><p class="muted">Use the corpus manifest for Markdown, text, CSV and text-based PDF files. The command reports unsupported files and scanned pages.</p><button class="secondary" id="refresh">Refresh index connection</button></details></div></div></main>
 <script>
