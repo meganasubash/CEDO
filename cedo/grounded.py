@@ -3,9 +3,13 @@ import json
 import re
 
 from cedo.config import REPO
+from cedo.rewriting import anchors
+from cedo.generation import ModelServiceError
 from cedo.conversation import LITERALS
 from cedo.retrieval import body_lines
 from cedo.plain_language import faithful_draft, without_heading
+
+WEAK_SCORE = -4
 
 
 def sections(match):
@@ -80,7 +84,7 @@ def eligible_passages(question, passages, checks, ranker, searches):
         if key in complementary:
             accepted[key] = passage
             continue
-        if passage["rerank_score"] < -4:
+        if passage["rerank_score"] < WEAK_SCORE:
             margin, span = checks.span(question, passage["text"])
             if margin <= 0 or not span.strip():
                 continue
@@ -194,24 +198,93 @@ def adjacent_quotes(decisions, passages, checks):
     return pairs
 
 
+def goal_scores(question, passages, ranker, call, versions):
+    """Use a reformulation only to rescore weak evidence, never as a source."""
+    prompt = (REPO / "prompts/goal_v1.txt").read_text(encoding="utf-8")
+    schema = {"type": "object", "properties": {"question": {"type": "string"}},
+              "required": ["question"], "additionalProperties": False}
+    versions.append("goal_v1")
+    try:
+        goal = json.loads(call(prompt, question, schema))["question"]
+        if (not isinstance(goal, str) or not 0 < len(goal.strip()) <= 240
+                or anchors(goal) != anchors(question) or goal.strip() == question.strip()):
+            return {}
+    except (ValueError, TypeError, KeyError, ModelServiceError):
+        return {}
+    ranked = ranker.rank(goal, [dict(p, key=k, text=p["display"]) for k, p in passages.items()])
+    return {p["key"]: p["rerank_score"] for p in ranked if p["rerank_score"] > 0}
+
+
+def situation_matches(question, sources, call, versions):
+    """A supported claim can still apply to the wrong situation."""
+    prompt = (REPO / "prompts/applicability_v1.txt").read_text(encoding="utf-8")
+    versions.append("applicability_v1")
+    schema = {"type": "object", "properties": {
+        "request": {"type": "string"}, "source_situation": {"type": "string"},
+        "match": {"type": "string", "enum": ["different", "unclear", "same"]}},
+        "required": ["request", "source_situation", "match"], "additionalProperties": False}
+    payload = {"question": question, "evidence": sources}
+    try:
+        decision = json.loads(call(prompt, payload, schema))
+        return isinstance(decision, dict) and decision.get("match") == "same"
+    except (ValueError, TypeError):
+        return False
+
+
+def missing_section(question, passages, citations, checks):
+    """Recover one bounded source excerpt when a partial draft missed a section."""
+    documents = {c.get("document_id") for c in citations.values()} - {None}
+    for passage in passages.values():
+        match = passage["match"]
+        meta = match["metadata"]
+        if (match["source_label"] in citations or meta.get("document_id") not in documents
+                or passage["rerank_score"] <= 0 or not meta.get("authoritative", True)):
+            continue
+        text = passage["text"]
+        if meta.get("page"):
+            text = without_heading(text, match["text"])
+        if not text or re.search(r"[\[\]<>]", text):
+            continue
+        margin, span = checks.span(question, text)
+        if margin <= 0 or not span.strip() or span not in text:
+            continue
+        # Preserve the lead-in to the answer so qualifications stay attached.
+        for end in re.finditer(r"[.!?](?=\s+[A-Z]|$)", text):
+            excerpt = text[:end.end()]
+            if span in excerpt:
+                if len(excerpt) <= 400:
+                    return match, excerpt
+                break
+    return None
+
+
 def compose(question, matches, ranker, checks, call, result, embedder=None, searches=()):
     """Write once, then bind each sentence to a supporting passage."""
-    prompt = (REPO / "prompts/grounded_v1.txt").read_text(encoding="utf-8")
+    prompt = (REPO / "prompts/grounded_v2.txt").read_text(encoding="utf-8")
     passages = context(question, matches, ranker, prompt)
     result.update(prompt_versions=[], coverage="none", answer_mode="abstained",
                   company_context=any(m.get("rerank_score", 0) > 0 for m in matches),
                   context_sources={k: v["match"]["source_label"] for k, v in passages.items()})
     if not passages:
         return None
+    offered = len(passages)
+    scores = {}
+    if all(p["rerank_score"] < WEAK_SCORE for p in passages.values()):
+        scores = goal_scores(question, passages, ranker, call, result["prompt_versions"])
+    accepted = eligible_passages(question, passages, checks, ranker, searches)
+    passages = {k: passages[k] for k in sorted(passages, key=lambda k: -scores.get(k, 0))
+                if k in accepted or k in scores}
+    result["excluded_weak_passages"] = offered - len(passages)
+    result["context_sources"] = {k: v["match"]["source_label"] for k, v in passages.items()}
+    if not passages:
+        return None
     payload = {"references": [v["display"] for v in passages.values()], "question": question}
-    result["prompt_versions"].append("grounded_v1")
+    result["prompt_versions"].append("grounded_v2")
     draft = call(prompt, payload, None).strip()
     if not draft or draft.upper().startswith("NO_EVIDENCE"):
         return None
-    offered = len(passages)
-    passages = eligible_passages(question, passages, checks, ranker, searches)
-    result["excluded_weak_passages"] = offered - len(passages)
     citations = {}
+    used = set()
     lines = []
     decisions = {}
     changed = False
@@ -250,6 +323,7 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
                 reply = statement
                 copied = False
             changed |= not copied
+            used.add(id(source))
             label = m["source_label"]
             citations[label] = dict(m["metadata"], source_label=label, supporting_passage=m["text"])
             if lines and lines[-1][0] == label:
@@ -263,6 +337,20 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
         result["company_context"] = True
         result["citation_validation"] = "failed"
         return None
+    cited = {k: p for k, p in passages.items() if id(p) in used}
+    if (not any(k in scores or p["rerank_score"] > 0 for k, p in cited.items())
+            and not situation_matches(question, [p["text"] for p in cited.values()],
+                                      call, result["prompt_versions"])):
+        result.update(company_context=True, citation_validation="unconfirmed_applicability")
+        return None
+    if rejected:
+        extra = missing_section(question, passages, citations, checks)
+        if extra:
+            match, excerpt = extra
+            label = match["source_label"]
+            lines.append((label, [excerpt]))
+            citations[label] = dict(match["metadata"], source_label=label, supporting_passage=match["text"])
+            result["supplemented_section"] = True
     result.update(coverage="partial" if rejected else "full", citations=list(citations.values()),
                   citation_validation="passage_entailment_and_literals",
                   answer_mode="conversational" if changed else "extractive")

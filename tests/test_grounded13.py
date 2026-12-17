@@ -67,3 +67,56 @@ class Grounded(unittest.TestCase):
         embedder.encode.return_value=[[1.,0.],[0.,1.]]
         restored=recover(["The sun is shining."],{"P1":{"text":"The hall opens at noon."}},embedder)
         self.assertFalse(restored)
+
+    def test_weak_goal_recovery_only_sends_eligible_sources(self):
+        def rank(query, items):
+            return [dict(item, rerank_score=2 if query == "How do I enter?" and
+                         "badge" in item["text"] else -8) for item in items]
+        self.ranker.rank.side_effect = rank
+        self.checks.span.return_value = (-2, "")
+        call = Mock(side_effect=['{"question":"How do I enter?"}', "Visitors need a badge."])
+        answer = compose("I need access", self.matches, self.ranker, self.checks, call, self.result)
+        self.assertEqual(answer, "Visitors need a badge. [S2]")
+        sent = call.call_args_list[1].args[1]
+        self.assertEqual(sent["question"], "I need access")
+        self.assertEqual(len(sent["references"]), 1)
+        self.assertNotIn("How do I enter?", str(sent))
+        self.assertEqual(self.result["excluded_weak_passages"], 2)
+
+    def test_goal_cannot_change_identifier_or_supply_evidence(self):
+        self.ranker.rank.side_effect = lambda q, items: [dict(p, rerank_score=-9) for p in items]
+        self.checks.span.return_value = (-3, "")
+        call = Mock(return_value='{"question":"How do I access B42?"}')
+        self.assertIsNone(compose("Access B11", self.matches, self.ranker, self.checks, call, self.result))
+        self.ranker.rank.assert_called_once()
+        call.assert_called_once()
+
+    def test_malformed_goal_keeps_reader_evidence(self):
+        self.ranker.rank.side_effect = lambda q, items: [dict(p, rerank_score=-9) for p in items]
+        self.checks.span.return_value = (1, "badge")
+        call = Mock(side_effect=["invalid", "Visitors need a badge.", '{"match":"same"}'])
+        answer = compose("Entry?", self.matches, self.ranker, self.checks, call, self.result)
+        self.assertEqual(answer, "Visitors need a badge. [S2]")
+
+    def test_recover_condition_with_answer_span(self):
+        from cedo.grounded import missing_section
+        m = match(2, "For overnight visits, book ahead. A deposit is required. Call before arrival.")
+        m["metadata"]["document_id"] = "A"
+        passages = {"P2": dict(match=m, text=m["text"].splitlines()[-1], rerank_score=3)}
+        self.checks.span.return_value = (2, "deposit")
+        cited = {"S1": {"document_id": "A"}}
+        extra = missing_section("Do I pay in advance?", passages, cited, self.checks)
+        self.assertEqual(extra[1], "For overnight visits, book ahead. A deposit is required.")
+        self.assertIsNone(missing_section("Q", passages, {"S1": {"document_id": "B"}}, self.checks))
+        self.assertIsNone(missing_section("Q", passages, {"S2": {"document_id": "A"}}, self.checks))
+        self.checks.span.return_value = (-1, "deposit")
+        self.assertIsNone(missing_section("Q", passages, cited, self.checks))
+        self.checks.span.return_value = (2, "invented")
+        self.assertIsNone(missing_section("Q", passages, cited, self.checks))
+
+    def test_weak_source_wrong_situation_abstains(self):
+        self.ranker.rank.side_effect = lambda q, items: [dict(p, rerank_score=-1) for p in items]
+        call = Mock(side_effect=["Visitors need a badge.", '{"match":"different"}'])
+        self.assertIsNone(compose("What do staff need?", self.matches, self.ranker, self.checks, call, self.result))
+        self.assertTrue(self.result["company_context"])
+        self.assertEqual(self.result["citation_validation"], "unconfirmed_applicability")

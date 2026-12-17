@@ -19,7 +19,7 @@ class ChatRoutingTests(unittest.TestCase):
         self.search.return_value = dict(status="insufficient_evidence", citations=[])
 
     def test_greeting_skips_search(self):
-        self.chat.generator.generate.side_effect = [plan("social"),SimpleNamespace(text="Welcome",model="local")]
+        self.chat.generator.generate.side_effect = [plan("social"), SimpleNamespace(text='{"intent":"courtesy"}'), SimpleNamespace(text="Welcome",model="local")]
         self.assertEqual(self.chat.answer("Hi!")["scope"], "general")
         self.search.assert_not_called()
 
@@ -79,3 +79,43 @@ class ChatRoutingTests(unittest.TestCase):
         reply = self.chat.answer("What is the rate at our studio?")
         self.assertEqual(reply["status"],"insufficient_evidence")
         self.assertEqual(reply["citations"],[])
+
+    def test_social_with_search_hint_requires_confirmation(self):
+        mixed = SimpleNamespace(text=json.dumps(dict(
+            scope="social", follow=True, standalone="", searches=["acknowledgement"])))
+        self.chat.generator.generate.side_effect = [
+            mixed, SimpleNamespace(text='{"intent":"courtesy"}'),
+            SimpleNamespace(text="You're welcome.", model="local")]
+        reply = self.chat.answer("Much appreciated!", history=[dict(scope="company")])
+        self.search.assert_not_called()
+        self.assertEqual(reply["scope"], "general")
+        self.assertIn("intent_v1", reply["prompt_versions"])
+
+    def test_mixed_request_keeps_retrieval(self):
+        mixed = SimpleNamespace(text=json.dumps(dict(
+            scope="social", follow=False, standalone="", searches=["equipment request"])))
+        self.chat.generator.generate.side_effect = [mixed, SimpleNamespace(text='{"intent":"request"}')]
+        self.search.return_value = dict(status="answered", citations=["S1"], answer="Request equipment.")
+        q = "Morning! Can I get a monitor?"
+        self.assertEqual(self.chat.answer(q)["scope"], "company")
+        self.search.assert_called_once_with(q, searches=["equipment request"])
+
+    def test_invalid_conflict_check_still_searches(self):
+        mixed = SimpleNamespace(text=json.dumps(dict(
+            scope="social", follow=False, standalone="", searches=["travel"])))
+        self.chat.generator.generate.side_effect = [mixed, SimpleNamespace(text="invalid")]
+        self.assertEqual(self.chat.answer("Can we travel?")["status"], "clarify")
+        self.search.assert_called_once_with("Can we travel?")
+
+    def test_empty_followup_rewrite_preserves_search_hint(self):
+        self.chat.generator.generate.return_value = SimpleNamespace(text=json.dumps(dict(
+            scope="company", follow=True, standalone="", searches=["meal allowance limit"])))
+        self.chat.answer("How much?", history=[dict(scope="company", question="Are meals covered?")])
+        self.search.assert_called_once_with("How much?", searches=["meal allowance limit"])
+
+    def test_uncertain_public_fallback_clarifies(self):
+        self.search.return_value.update(retrieved_chunks=["candidate"])
+        self.chat.generator.generate.side_effect = [
+            plan("general"), SimpleNamespace(text='{"category":"uncertain"}')]
+        self.assertEqual(self.chat.answer("Which version should I use?")["status"], "clarify")
+        self.search.assert_called_once()

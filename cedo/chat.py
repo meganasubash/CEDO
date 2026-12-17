@@ -7,7 +7,7 @@ from cedo.verification import EvidenceChecks
 from cedo.config import REPO
 from cedo.retrieval import Retriever
 from cedo.generation import OllamaGenerator, ModelServiceError
-from cedo.planning import plan_question
+from cedo.planning import PLAN_VERSION, plan_question
 
 
 class Chat:
@@ -28,13 +28,14 @@ class Chat:
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 1000:
             return dict(status="input_or_index_error", answer="Enter a question of 1-1,000 characters.", citations=[])
         try:
-            resolved, scope, hints = plan_question(self.generator, question, history)
+            versions = [PLAN_VERSION]
+            resolved, scope, hints = plan_question(self.generator, question, history, versions=versions)
             result = {}
-            if scope != "social" or hints:
+            if scope != "social":
                 if hints:
                     settings["searches"] = hints
                 result = self.company.answer(resolved, **settings)
-                result["prompt_versions"] = ["plan_v2", *result.get("prompt_versions", [])]
+                result["prompt_versions"] = [*versions, *result.get("prompt_versions", [])]
                 if result["status"] not in {"insufficient_evidence", "empty_index"}:
                     return dict(result, scope="unclear" if result["status"] == "clarify" else "company")
                 if scope == "general" and not result.get("company_context"):
@@ -56,7 +57,9 @@ class Chat:
                         independent = decision.get("category") == "public_knowledge"
                     else:
                         independent = decision.get("independent") is True
-                    if not independent:
+                    if decision.get("category") == "uncertain":
+                        scope = "unclear"
+                    elif not independent:
                         scope = "company"
                 if scope == "company" or result.get("company_context"):
                     return dict(result, scope="company", answer=(
@@ -69,7 +72,7 @@ class Chat:
             reply = self.generator.generate(prompt, resolved, max_tokens=512, keep_alive="2m")
             return dict(status="answered", scope="general", answer=reply.text, citations=[],
                         retrieved_chunks=result.get("retrieved_chunks", []),
-                        prompt_versions=[*result.get("prompt_versions", ["plan_v2"]), "general_v1"],
+                        prompt_versions=[*result.get("prompt_versions", versions), "general_v1"],
                         model=reply.model)
         except ModelServiceError as exc:
             return dict(status="model_error", answer=str(exc), citations=[])

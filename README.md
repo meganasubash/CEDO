@@ -243,8 +243,9 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
 1. A local model resolves conversation references, estimates scope and proposes
    up to three search phrases. Search phrases can be wrong. They are excluded
    from the answer evidence. A malformed plan falls back to the original input.
-2. Except for social messages with no search terms, search the original or
-   resolved question even when the model predicts a general question. Also
+2. Purely social messages skip retrieval. A second local intent check must
+   confirm the planner's social classification before search is skipped.
+   Otherwise search the original or resolved question, including general requests. Also
    search the proposed parts. Rescore new candidates against the original intent.
    Interleave unique reranked hits so each part
    has a chance to contribute evidence. The default budget is five chunks.
@@ -254,8 +255,11 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    The writer receives up to four ranked passages with source locations
    and the actual question. Search hints are excluded from the prompt.
 4. A single grounded writing request produces prose or an abstention.
-   Before attaching citations, CEDO checks weak sections against the
-   question with a local answer-span reader. For compound questions a
+   Before writing, CEDO checks weak sections against the original question
+   with a local answer-span reader. If all sections are weak, a local model
+   also reformulates the goal to rescore those sections with their titles.
+   A positive reranker score can admit a section. The writer sees only
+   eligible passages and the original or conversation-resolved question. For compound questions a
    strong match to a planned subquery can also qualify. This check is
    heuristic. A passage can answer a different question about the same topic.
 5. CEDO checks literal values, quoted text and entailment against both the
@@ -264,7 +268,13 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    model can recover exact source sentences for rejected claims, using
    cosine similarity of at least 0.65, or 0.45 with a shared literal. When
    quantities and contact details are mixed, recovery prioritizes the
-   quantities. These are heuristics. Check the cited document before
+   quantities. When all cited sections lack a positive original or reformulated score,
+   an applicability check must also confirm the same situation.
+   For a partial draft, CEDO may include one more excerpt
+   from a previously uncited chunk in the same document. It requires a
+   positive section score and an independent answer span, keeping the
+   lead-in through the sentence containing the span (up to 400 characters).
+   These are heuristics. Check the cited document before
    relying on a policy answer. Diagnostics include `excluded_weak_passages`
    and `restored_quotes`.
    Before displaying recovered PDF text, the renderer can remove a separate

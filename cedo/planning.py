@@ -6,7 +6,21 @@ from cedo.generation import ModelServiceError
 from cedo.rewriting import anchors
 
 
-def plan_question(generator, question, history):
+PLAN_VERSION = "plan_v3"
+
+
+def _courtesy_only(generator, question):
+    """Confirm the social classification without using topic rules."""
+    prompt = (REPO / "prompts/intent_v1.txt").read_text(encoding="utf-8")
+    schema = {"type": "object", "properties": {
+        "intent": {"type": "string", "enum": ["request", "courtesy"]}},
+        "required": ["intent"], "additionalProperties": False}
+    reply = generator.generate(prompt, question, response_schema=schema,
+                               max_tokens=25, keep_alive="2m")
+    return json.loads(reply.text) == {"intent": "courtesy"}
+
+
+def plan_question(generator, question, history, *, versions=None):
     query = {"type": "string"}
     schema = {"type": "object", "additionalProperties": False,
               "properties": {"scope": {"type": "string", "enum": [
@@ -14,7 +28,7 @@ def plan_question(generator, question, history):
                   "follow": {"type": "boolean"}, "standalone": query,
                   "searches": {"type": "array", "items": query, "maxItems": 3}},
               "required": ["scope", "follow", "standalone", "searches"]}
-    prompt = (REPO / "prompts/plan_v2.txt").read_text(encoding="utf-8")
+    prompt = (REPO / f"prompts/{PLAN_VERSION}.txt").read_text(encoding="utf-8")
     turns = list(history)[-4:]
     while True:
         data = json.dumps({"history": turns, "message": question}, ensure_ascii=False)
@@ -29,13 +43,22 @@ def plan_question(generator, question, history):
                 or plan["scope"] not in schema["properties"]["scope"]["enum"]
                 or not isinstance(plan["searches"], list) or not isinstance(plan["follow"], bool)):
             raise ValueError
-        follow = bool(turns and plan["follow"])
+        scope = plan["scope"]
+        if scope == "social":
+            if versions is not None:
+                versions.append("intent_v1")
+            if _courtesy_only(generator, question):
+                return question.strip(), scope, []
+            scope = "unclear"
+        # An empty rewrite cannot replace a question. Keep any valid search
+        # hints for elliptical follow-ups, along with the original message.
+        follow = bool(turns and plan["follow"] and plan["standalone"])
         resolved = plan["standalone"] if follow else question
         if (not isinstance(resolved, str) or not 0 < len(resolved.strip()) <= 1000
                 or not anchors(question) <= anchors(resolved)
                 or not anchors(resolved) <= anchors(data)):
             raise ValueError
-        scope = "company" if follow and turns[-1]["scope"] == "company" else plan["scope"]
+        scope = "company" if follow and turns[-1]["scope"] == "company" else scope
         hints = []
         for item in plan["searches"][:3]:
             if not isinstance(item, str) or not 0 < len(item.strip()) <= 240:
