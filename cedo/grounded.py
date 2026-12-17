@@ -267,6 +267,4 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
                   citation_validation="passage_entailment_and_literals",
                   answer_mode="conversational" if changed else "extractive")
     paragraphs = [" ".join(parts) + f" [{label}]" for label, parts in lines]
-    if rejected:
-        paragraphs.append("I could verify only part of the response against the documents.")
     return "\n\n".join(paragraphs)

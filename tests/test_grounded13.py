@@ -32,7 +32,7 @@ class Grounded(unittest.TestCase):
         self.assertIsNone(self.answer("Gates open at 8 AM. Unsupported [S9]."))
         self.assertEqual(self.result["rejected_claims"],2)
     def test_partial(self):
-        self.assertNotIn("[S2]",self.answer("Gates open at 9 AM. Bring [S5]."))
+        self.assertEqual("Gates open at 9 AM. [S1]",self.answer("Gates open at 9 AM. Bring [S5]."))
         self.assertEqual(self.result["coverage"],"partial")
     def test_reject_non_entailment(self):
         self.checks.supports.return_value=False
