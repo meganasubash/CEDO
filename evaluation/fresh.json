@@ -1,0 +1,113 @@
+[
+  {
+    "case_id": "F01",
+    "question": "I'm ordering the default work notebook. What memory and disk specifications should I expect?",
+    "expected_source_ids": [
+      "IT-LAPTOP"
+    ],
+    "expected_locations": [
+      "Standard device"
+    ],
+    "required_facts": [
+      "The standard laptop has 16 GB of RAM.",
+      "The standard laptop has a 512 GB SSD."
+    ],
+    "forbidden_claims": [
+      "The standard laptop has 32 GB of RAM."
+    ],
+    "expected_answerability": "answerable",
+    "categories": [
+      "answerable",
+      "equipment"
+    ],
+    "missing_information": [],
+    "split": "fresh",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "F02",
+    "question": "I spotted a possible security incident. Where should my report go, and how quickly?",
+    "expected_source_ids": [
+      "IT-INCIDENT"
+    ],
+    "expected_locations": [
+      "Reporting"
+    ],
+    "required_facts": [
+      "Report the incident to security@example.com.",
+      "Report it within 1 hour of discovery."
+    ],
+    "forbidden_claims": [],
+    "expected_answerability": "answerable",
+    "categories": [
+      "answerable",
+      "procedure"
+    ],
+    "missing_information": [],
+    "split": "fresh",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "F03",
+    "question": "If I leave part of this year's course allowance unused, can I add it to next year's budget?",
+    "expected_source_ids": [
+      "HR-TRAINING"
+    ],
+    "expected_locations": [
+      "Allowance"
+    ],
+    "required_facts": [
+      "Unused allowance does not carry forward."
+    ],
+    "forbidden_claims": [
+      "Unused allowance carries forward."
+    ],
+    "expected_answerability": "answerable",
+    "categories": [
+      "answerable",
+      "conditions"
+    ],
+    "missing_information": [],
+    "split": "fresh",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "F04",
+    "question": "Who has to sign off on working remotely, and when must the days be agreed?",
+    "expected_source_ids": [
+      "HR-REMOTE"
+    ],
+    "expected_locations": [
+      "Weekly allowance"
+    ],
+    "required_facts": [
+      "Remote work requires line-manager approval.",
+      "Remote days must be agreed before the week begins."
+    ],
+    "forbidden_claims": [],
+    "expected_answerability": "answerable",
+    "categories": [
+      "answerable",
+      "conditions"
+    ],
+    "missing_information": [],
+    "split": "fresh",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "F05",
+    "question": "What brand of processor does the company's standard laptop use?",
+    "expected_source_ids": [],
+    "expected_locations": [],
+    "required_facts": [],
+    "forbidden_claims": [],
+    "expected_answerability": "unanswerable",
+    "categories": [
+      "unanswerable",
+      "near_match"
+    ],
+    "missing_information": [],
+    "split": "fresh",
+    "as_of_date": "2026-12-18"
+  }
+]

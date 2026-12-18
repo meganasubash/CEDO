@@ -87,6 +87,9 @@ def paragraphs_by_source(selected):
 def synthesize_answer(call, question, selected, result, fallback, embedder=None, checks=None,
                       *, refine=False):
     """Try a connected paragraph, then retry rejected prose at sentence level."""
+    # Multi-source answers must retain the fields that establish each link.
+    if refine and checks is not None and len(selected) == 1 and selected[0].get("record"):
+        return _write(call, question, selected, result, fallback, embedder, checks, "synthesis_v5")
     if not refine and checks is not None:
         selected = paragraphs_by_source(selected)
     if not refine or checks is None or all(u.get("record") for u in selected):
@@ -102,13 +105,33 @@ def synthesize_answer(call, question, selected, result, fallback, embedder=None,
     return _write(call, question, selected, result, fallback, embedder, checks, "synthesis_v1")
 
 
+def record_excerpt(unit, reply, checks):
+    """Bind a short answer to whole fields and also check the complete row."""
+    if not isinstance(reply, str) or not reply.strip():
+        return None
+    lines = []
+    for line in unit["text"].splitlines():
+        _, sep, value = line.partition(": ")
+        if not sep or not value:
+            return None
+        if re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", reply, re.I):
+            lines.append(line)
+    if not lines:
+        return None
+    excerpt = display_fact(dict(unit, text="\n".join(lines)))
+    if (preserves_details(excerpt, reply) and checks.supports(display_fact(unit), reply)
+            and checks.supports(excerpt, reply) and checks.supports(reply, excerpt)):
+        return excerpt
+    return None
+
+
 def _write(call, question, selected, result, fallback, embedder, checks, version):
     """Generate a single narrative. Bind claims back to the approved excerpts."""
     from cedo.config import REPO
 
     facts = {u["id"]: display_fact(u) for u in selected}
     payload = {"facts": facts}
-    if version == "synthesis_v1":
+    if version in ("synthesis_v1", "synthesis_v5"):
         payload = {"question": question, "facts": facts}
     result.setdefault("prompt_versions", []).append(version)
     prompt = (REPO / "prompts" / (version + ".txt")).read_text(encoding="utf-8")
@@ -132,7 +155,13 @@ def _write(call, question, selected, result, fallback, embedder, checks, version
         source = facts[unit["id"]]
         reply = claims[unit["id"]]
         checked_source = source
-        if unit.get("record"):
+        excerpt = None
+        if version == "synthesis_v5" and unit.get("record") and unit["id"] not in mismatched:
+            excerpt = record_excerpt(unit, reply, checks)
+        if excerpt:
+            checked_source = excerpt
+            result.setdefault("projected_records", []).append(unit["id"])
+        elif unit.get("record"):
             result.setdefault("formatted_records", []).append(unit["id"])
             # The citation already carries the row identifier. Its omission in
             # prose is harmless if the user did not ask about that identifier.
@@ -148,7 +177,7 @@ def _write(call, question, selected, result, fallback, embedder, checks, version
         if unit["id"] in mismatched or not preserves_details(checked_source, reply):
             result.setdefault("excerpt_ids", []).append(unit["id"])
             reply = source
-        if (checks is not None and reply.strip() != source
+        if (not excerpt and checks is not None and reply.strip() != source
                 and not (checks.supports(source, reply) and checks.supports(reply, source))):
             result.setdefault("unsupported_rewrites", []).append(unit["id"])
             reply = source

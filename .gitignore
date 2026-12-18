@@ -15,3 +15,20 @@ reports/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+
+# Local tooling, coverage and packaging
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.mypy_cache/
+build/
+dist/
+*.log
+*.sqlite3
+*.pem
+*.key

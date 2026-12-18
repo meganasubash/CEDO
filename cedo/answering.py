@@ -7,6 +7,7 @@ import time
 import uuid
 
 from cedo.config import REPO
+from cedo.verification import EvidenceChecks
 from cedo.telemetry import record_retrieval
 from cedo.guardrails import blocked, risk, safe_source, valid_answer
 from cedo.conversation import synthesize_answer
@@ -223,6 +224,23 @@ def review_parts(call, question, gate, units, matches, result, *, leaders_only=T
     gate["evidence_ids"].extend(extra)
 
 
+def conflicting_claims(answer, checks):
+    """Check related statements across cited paragraphs before returning an answer."""
+    previous = []
+    for paragraph in answer.splitlines():
+        label = re.search(r"\[(S\d+)\]\s*$", paragraph)
+        if not label:
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph[:label.start()].strip()):
+            words = set(re.findall(r"[^\W_]{4,}", sentence.casefold()))
+            for other, source, terms in previous:
+                if (source != label[1] and words & terms
+                        and checks.conflicts(other, sentence) is True):
+                    return True
+            previous.append((sentence, label[1], words))
+    return False
+
+
 class Answerer:
     def __init__(self, root=None, *, retriever=None, generator=None, synthesize=False, checks=None, direct=False):
         self.direct = direct
@@ -247,6 +265,11 @@ class Answerer:
             if status in ("answered", "partial_answer") and not valid_answer(
                     message, result["citations"], matches):
                 return blocked("output")
+            if (status in ("answered", "partial_answer") and len(result["citations"]) > 1
+                    and isinstance(self.checks, EvidenceChecks) and conflicting_claims(message, self.checks)):
+                result.update(company_context=True, coverage="none", answer_mode="abstained",
+                              citation_validation="conflicting_claims")
+                status, message = "insufficient_evidence", INSUFFICIENT
             if status not in ("answered", "partial_answer"):
                 result["citations"] = []
             result["status"] = status

@@ -88,3 +88,68 @@ modes, fixtures and scoring versions. Report time excludes offline scoring.
   context labels. A retrieval miss alone cannot establish injection resistance.
   The guardrail suite separately injects mixed trusted and unsafe material.
   These cases do not measure general chat quality or all possible attacks.
+
+## Sentence-level review
+
+Run the five additional synthetic cases with the following command.
+
+~~~powershell
+& $python -B -m cedo.evaluate --split fresh
+~~~
+
+The fresh split is a fixed set, separate from the original 30 cases in
+`--split all`. Its first run used new questions. Future runs are regression
+checks. Only the question goes to chat. Labels stay offline. Use the same
+split and `--resume RUN_NAME --report-only` to rescore saved answers after
+changing the scorer. This replaces the two reports in the run directory.
+
+- **Semantic fact coverage** averages the fraction of labeled facts matched
+  per answerable or partial case. The local entailment model compares each
+  fact with individual sentences, with literal and negation checks. A lone
+  category label can match a whole record value. Coverage measures presence.
+  Contradictory statements can coexist with a correct fact.
+- **Claim support** averages the fraction of supported sentences per answered
+  or partially answered case. Trailing source labels apply to preceding text
+  on that line. A sentence needs a match in at least one cited passage.
+  Unknown or ambiguous labels, uncited text and disputed claims receive no
+  credit. A claim may match a source that does not apply to the question.
+  Review citation precision and the source context alongside this metric.
+- **Review flags** identify possible forbidden claims and contradictions.
+  The latter require shared wording and contradiction predictions in both
+  directions. Unrelated sentences, shorthand labels, explanations of former
+  rules and table rows can confuse these checks. Review the actual text in
+  report.md and the matching windows in summary.json. The local model also
+  participates in generation checks, so this is not an independent audit.
+
+The original fact coverage proxy remains available. Different scores on
+the same answers reflect how the evaluators work. They do not show a change
+in chatbot performance.
+
+## Evidence selection checks
+
+Run the additional four validation cases with
+`python -B -m cedo.evaluate --split validation`. These cover timing,
+approval, two policies in one question and an unsupported request. They
+were written before the first validation run. Treat subsequent runs as
+regression checks. To reproduce all 39 cases, run the all, fresh and
+validation splits separately.
+
+For low-scoring prose passages from competing documents, the local model
+selects applicable source IDs before drafting. Only retrieved text from
+the chosen sources reaches the writer. Strong matches and structured
+records keep their existing selection paths. When the answer cites
+multiple sources, CEDO compares related statements across source labels.
+It withholds the answer when the local verifier finds a strong contradiction
+in both directions. The check uses a three-logit margin over the next
+class and only compares statements sharing a word of at least four
+characters. This limits CPU work but can miss conflicts between paraphrases.
+A difference between policies is not necessarily a contradiction. Review
+both false refusals and answers that mix unrelated rules.
+
+If a single passage yields no evidence, the comparison retry considers
+up to four document leaders from the original context. At least two
+documents must be selected, including the initial source. The model and
+ranker must agree on a complete source sentence for each document, and
+each selected document must be represented in the verified answer. This
+fallback can cost two additional local calls. It quotes the matched sentences
+and does not try to reconcile different policy terms into one rule.

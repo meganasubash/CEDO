@@ -107,6 +107,11 @@ def assess(call, checks, ranker, question, searches, matches, units, labels, res
             return gate
     if ids:
         chosen = {allowed[key]["source_label"] for key in ids}
+        # A contradictory refusal needs independent evidence before a second
+        # model decision can promote a related passage to a partial answer.
+        if conflict and not any(scores.get(label, float("-inf")) > 0 for label in chosen):
+            result["coverage_review"] = "unsupported_conflict"
+            return gate
         if conflict or not any(m["rerank_score"] > 0 for m in matches if m["source_label"] in chosen):
             prompt = (REPO / "prompts/applicability_v1.txt").read_text(encoding="utf-8")
             result["prompt_versions"].append("applicability_v1")

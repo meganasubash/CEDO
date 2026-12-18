@@ -61,8 +61,7 @@ def context(question, matches, ranker, prompt):
         if size <= budget:
             chosen[label] = dict(item, display=display)
             budget -= size
-    # Compact contexts reduce distractors for the small local writer.
-    return dict(sorted(chosen.items(), key=lambda pair: -pair[1]["rerank_score"])[:4])
+    return dict(sorted(chosen.items(), key=lambda pair: -pair[1]["rerank_score"]))
 
 
 def eligible_passages(question, passages, checks, ranker, searches):
@@ -89,7 +88,9 @@ def eligible_passages(question, passages, checks, ranker, searches):
             if margin <= 0 or not span.strip():
                 continue
         accepted[key] = passage
-    return accepted
+    # Keep the primary hit, then reserve space for distinct subquestion hits.
+    primary = next(iter(accepted), None)
+    return {k: accepted[k] for k in sorted(accepted, key=lambda k: (k != primary, k not in complementary))}
 
 
 def supported(checks, passage, answer):
@@ -215,10 +216,74 @@ def goal_scores(question, passages, ranker, call, versions):
     return {p["key"]: p["rerank_score"] for p in ranked if p["rerank_score"] > 0}
 
 
+def recover_parts(question, candidates, selected, call, versions, ranker):
+    """Retry an incomplete comparison with verbatim evidence from distinct sources."""
+    pool = {}
+    for key, passage in candidates.items():
+        doc = passage["match"]["metadata"].get("document_id")
+        if doc and doc not in pool:
+            pool[doc] = key
+    if len(pool) < 2:
+        return {}, ""
+    leaders = {k: candidates[k] for k in list(pool.values())[:4]}
+    if not selected.keys() & leaders.keys():
+        return {}, ""
+    chosen = select_scope(question, leaders, call, versions)
+    if len(chosen) < 2 or not selected.keys() & chosen.keys():
+        return {}, ""
+    prompt = (REPO / "prompts/parts_v1.txt").read_text(encoding="utf-8")
+    options = {}
+    for key, passage in chosen.items():
+        sentences = source_sentences({key: passage})
+        if not sentences:
+            return {}, ""
+        # Require agreement between independent sentence ranking and model selection.
+        ranked = ranker.rank(question, [dict(text=t) for t in sentences])
+        options[key] = [item["text"] for item in ranked]
+    payload = {"question": question, "sources": {
+        k: {"title": chosen[k]["match"]["metadata"]["title"], "sentences": lines}
+        for k, lines in options.items()}}
+    if len((prompt + json.dumps(payload, ensure_ascii=False)).encode()) > 6900:
+        return {}, ""
+    schema = {"type": "object", "properties": {
+        k: {"type": "string", "enum": ["", *lines]} for k, lines in options.items()},
+        "required": list(chosen), "additionalProperties": False}
+    versions.append("parts_v1")
+    try:
+        answers = json.loads(call(prompt, payload, schema))
+        if (not isinstance(answers, dict) or answers.keys() != chosen.keys()
+                or any(answers[k] != options[k][0] for k in chosen)):
+            return {}, ""
+        return chosen, "\n".join(answers[k] for k in chosen)
+    except (ValueError, TypeError):
+        return {}, ""
+
+
+def select_scope(question, passages, call, versions):
+    """Resolve competing weak matches before the writer can mix their rules."""
+    versions.append("scope_v1")
+    prompt = (REPO / "prompts/scope_v1.txt").read_text(encoding="utf-8")
+    schema = {"type": "object", "properties": {
+        "subject": {"type": "string"},
+        "ids": {"type": "array", "items": {"type": "string", "enum": list(passages)},
+                "maxItems": len(passages)}},
+        "required": ["subject", "ids"], "additionalProperties": False}
+    payload = {"question": question, "sources": {k: p["display"] for k, p in passages.items()}}
+    try:
+        decision = json.loads(call(prompt, payload, schema))
+        keys = decision["ids"]
+        if (not isinstance(keys, list) or any(k not in passages for k in keys)
+                or len(keys) != len(set(keys))):
+            return {}
+        return {k: p for k, p in passages.items() if k in keys}
+    except (ValueError, TypeError, KeyError):
+        return {}
+
+
 def situation_matches(question, sources, call, versions):
     """A supported claim can still apply to the wrong situation."""
-    prompt = (REPO / "prompts/applicability_v1.txt").read_text(encoding="utf-8")
-    versions.append("applicability_v1")
+    prompt = (REPO / "prompts/applicability_v2.txt").read_text(encoding="utf-8")
+    versions.append("applicability_v2")
     schema = {"type": "object", "properties": {
         "request": {"type": "string"}, "source_situation": {"type": "string"},
         "match": {"type": "string", "enum": ["different", "unclear", "same"]}},
@@ -272,15 +337,32 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
     if all(p["rerank_score"] < WEAK_SCORE for p in passages.values()):
         scores = goal_scores(question, passages, ranker, call, result["prompt_versions"])
     accepted = eligible_passages(question, passages, checks, ranker, searches)
-    passages = {k: passages[k] for k in sorted(passages, key=lambda k: -scores.get(k, 0))
-                if k in accepted or k in scores}
-    result["excluded_weak_passages"] = offered - len(passages)
+    candidates = passages
+    priority = sorted(scores, key=scores.get, reverse=True) + list(accepted)
+    passages = {k: passages[k] for k in list(dict.fromkeys(priority))[:4]}
+    result["excluded_weak_passages"] = offered - len(set(priority))
+    result["trimmed_passages"] = len(set(priority)) - len(passages)
+    documents = {p["match"]["metadata"].get("document_id") for p in passages.values()}
+    scoped = len(documents) > 1 and not scores and all(p["rerank_score"] <= 0 for p in passages.values())
+    if scoped:
+        passages = select_scope(question, passages, call, result["prompt_versions"])
+        if not passages:
+            result.update(company_context=True, citation_validation="unconfirmed_applicability")
     result["context_sources"] = {k: v["match"]["source_label"] for k, v in passages.items()}
     if not passages:
         return None
     payload = {"references": [v["display"] for v in passages.values()], "question": question}
-    result["prompt_versions"].append("grounded_v2")
+    if scoped:
+        prompt = (REPO / "prompts/scoped_writer_v1.txt").read_text(encoding="utf-8")
+    result["prompt_versions"].append("scoped_writer_v1" if scoped else "grounded_v2")
     draft = call(prompt, payload, None).strip()
+    recovered_parts = False
+    if draft.upper().startswith("NO_EVIDENCE") and len(passages) == 1 and not scoped:
+        retry, draft = recover_parts(question, candidates, passages, call, result["prompt_versions"], ranker)
+        if retry:
+            passages = retry
+            recovered_parts = True
+            result["context_sources"] = {k: v["match"]["source_label"] for k, v in passages.items()}
     if not draft or draft.upper().startswith("NO_EVIDENCE"):
         return None
     citations = {}
@@ -313,6 +395,10 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
                 clean = without_heading(reply, m["text"])
                 result["removed_headings"] += int(clean != reply)
                 reply = clean
+            # A recovered sentence may already contain the next drafted step.
+            if (lines and lines[-1][0] == m["source_label"] and len(reply.split()) >= 4
+                    and lines[-1][1][-1].casefold().endswith(" " + reply.casefold())):
+                continue
             if reply in seen:
                 continue
             seen.add(reply)
@@ -338,8 +424,11 @@ def compose(question, matches, ranker, checks, call, result, embedder=None, sear
         result["citation_validation"] = "failed"
         return None
     cited = {k: p for k, p in passages.items() if id(p) in used}
-    if (not any(k in scores or p["rerank_score"] > 0 for k, p in cited.items())
-            and not situation_matches(question, [p["text"] for p in cited.values()],
+    if recovered_parts and (len(cited) != len(passages) or rejected):
+        result.update(company_context=True, citation_validation="incomplete_comparison")
+        return None
+    if (not recovered_parts and not scoped and not any(k in scores or p["rerank_score"] > 0 for k, p in cited.items())
+            and not situation_matches(question, [p["display"] for p in cited.values()],
                                       call, result["prompt_versions"])):
         result.update(company_context=True, citation_validation="unconfirmed_applicability")
         return None

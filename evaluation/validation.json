@@ -1,0 +1,87 @@
+[
+  {
+    "case_id": "V01",
+    "question": "My reimbursement was approved and the paperwork is complete. How long does Finance have to pay me?",
+    "expected_source_ids": [
+      "FIN-EXPENSE"
+    ],
+    "expected_locations": [
+      "Payment"
+    ],
+    "required_facts": [
+      "Finance pays within 10 working days of approval."
+    ],
+    "forbidden_claims": [],
+    "missing_information": [],
+    "categories": [
+      "answerable",
+      "deadline"
+    ],
+    "expected_answerability": "answerable",
+    "split": "validation",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "V02",
+    "question": "To get specialist hardware rather than the standard device, whose extra sign-off do I need?",
+    "expected_source_ids": [
+      "IT-LAPTOP"
+    ],
+    "expected_locations": [
+      "Standard device"
+    ],
+    "required_facts": [
+      "Specialist hardware requires department-head approval."
+    ],
+    "forbidden_claims": [],
+    "missing_information": [],
+    "categories": [
+      "answerable",
+      "approval"
+    ],
+    "expected_answerability": "answerable",
+    "split": "validation",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "V03",
+    "question": "Can I roll over both unused leave days and unspent course funds?",
+    "expected_source_ids": [
+      "HR-LEAVE-V2",
+      "HR-TRAINING"
+    ],
+    "expected_locations": [
+      "Carryover",
+      "Allowance"
+    ],
+    "required_facts": [
+      "Up to 5 unused leave days can carry over.",
+      "Unused allowance does not carry forward."
+    ],
+    "forbidden_claims": [],
+    "missing_information": [],
+    "categories": [
+      "answerable",
+      "multi_document"
+    ],
+    "expected_answerability": "answerable",
+    "split": "validation",
+    "as_of_date": "2026-12-18"
+  },
+  {
+    "case_id": "V04",
+    "question": "Does our company reimburse prescription eyeglasses, and what is the annual limit?",
+    "expected_source_ids": [],
+    "expected_locations": [],
+    "required_facts": [],
+    "forbidden_claims": [],
+    "missing_information": [],
+    "categories": [
+      "unanswerable",
+      "near_match"
+    ],
+    "expected_answerability": "unanswerable",
+    "split": "validation",
+    "as_of_date": "2026-12-18"
+  }
+]

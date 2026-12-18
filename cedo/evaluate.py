@@ -50,9 +50,9 @@ def run_id(cases, mode):
     files = [REPO/"data/manifest.json", *sorted((REPO/"cedo").glob("*.py")),
              *sorted((REPO/"prompts").glob("*.txt"))]
     for file in files:
-        if file.name not in {"scoring.py", "evaluate.py"}:
+        if file.name not in {"scoring.py", "evaluate.py", "audit.py"}:
             digest.update(file.read_bytes())
-    for setting in ("CEDO_MODEL", "CEDO_REWRITE", "CEDO_HYBRID", "CEDO_TIMEOUT_SECONDS"):
+    for setting in ("CEDO_MODEL", "CEDO_REWRITE", "CEDO_HYBRID", "CEDO_TIMEOUT_SECONDS", "CEDO_THREADS", "CEDO_BATCH"):
         digest.update(f"{setting}={os.getenv(setting)}".encode())
     pointer = local_root() / ("storage" if local_root() == REPO else "index") / "active.json"
     if pointer.exists():
@@ -62,7 +62,7 @@ def run_id(cases, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--split", choices=["dev", "test", "all"], default="dev")
+    parser.add_argument("--split", choices=["dev", "test", "all", "fresh", "validation"], default="dev")
     parser.add_argument("--retrieval-only", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume", help="Resume a matching run by directory name")

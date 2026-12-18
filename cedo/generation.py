@@ -32,6 +32,11 @@ class GenerationResult:
 class OllamaGenerator:
     def __init__(self):
         self.model = os.getenv("CEDO_MODEL", "qwen2.5:1.5b")
+        # Process more input tokens at once without changing the context or output limit.
+        self.threads = int(os.getenv("CEDO_THREADS", min(os.cpu_count() or 4, 6)))
+        self.batch = int(os.getenv("CEDO_BATCH", "256"))
+        if not 1 <= self.threads <= 64 or not 1 <= self.batch <= 512:
+            raise ValueError("CEDO_THREADS must be 1-64 and CEDO_BATCH must be 1-512.")
         self.timeout = float(os.getenv("CEDO_TIMEOUT_SECONDS", "180"))
         if not 0 < self.timeout <= 600:
             raise ValueError("CEDO_TIMEOUT_SECONDS must be between 0 and 600.")
@@ -59,7 +64,7 @@ class OllamaGenerator:
             "stream": False,
             "keep_alive": keep_alive,
             "options": {"temperature": 0, "seed": 42, "num_ctx": 8192,
-                        "num_predict": max_tokens, "num_thread": 4, "num_gpu": 0, "num_batch": 16, "use_mmap": True},
+                        "num_predict": max_tokens, "num_thread": self.threads, "num_gpu": 0, "num_batch": self.batch, "use_mmap": True},
         }
         if response_schema is not None:
             payload["format"] = response_schema

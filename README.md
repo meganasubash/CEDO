@@ -9,14 +9,20 @@ effective, ingestion skips one superseded document and indexes 22 documents
 as 96 vector chunks. The ten additional policy circulars take effect on 2026-12-16.
 A machine set to an earlier date excludes those documents until they take effect.
 
+This single-user prototype uses synthetic data. Keep the server on loopback and
+use fictional inputs. It does not provide authentication or per-user document
+permissions.
+
 ## Repository contents
 
 - `cedo/`: generation adapter, parsing, chunking, embeddings, storage, ingestion, retrieval, and answering CLI.
 - `prompts/`: versioned evidence assessment, synthesis and fallback prompts.
 - `data/corpus/`: 23 fictional source documents, including PDFs and CSVs.
 - `data/manifest.json`: IDs, versions, status, filenames, and hashes.
-- `evaluation/`: 18 development and 12 held-out cases, required project fixtures.
-- `scripts/`: reproducible corpus and evaluation-fixture generators.
+- `evaluation/`: 39 synthetic questions across four [evaluation sets](evaluation/README.md).
+- `scripts/`: generators for the corpus and original evaluation fixtures.
+- `tests/`: unit, integration and regression tests.
+- `requirements.lock.txt`: resolved dependencies for the tested Windows environment.
 - `requirements.txt`: pinned application dependencies.
 - `requirements-data.txt`: optional corpus-generation/inspection dependencies.
 - `.env.example`: configuration reference; not automatically loaded.
@@ -120,7 +126,7 @@ existing `index/` directory name in place of `storage/`.
 - `reports/ingestion_latest.json`: latest ingestion result and any per-file failures.
 - `logs/ingestion.jsonl`: content-free ingestion counts/status; bounded to three 1 MB files.
 
-Runtime directories inside the repository are rejected. The default manifest is
+Custom runtime directories nested inside the repository are rejected. The default manifest is
 `data/manifest.json`; use `--manifest PATH` for a different explicitly prepared corpus.
 Only files listed in that manifest's source directory are ingested. Evaluation
 datasets, prompts, logs, and scripts must remain outside the source directory.
@@ -254,7 +260,7 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    different chunks before adding more sections within its byte budget.
    The writer receives up to four ranked passages with source locations
    and the actual question. Search hints are excluded from the prompt.
-4. A single grounded writing request produces prose or an abstention.
+4. The grounded writer produces prose or an abstention.
    Before writing, CEDO checks weak sections against the original question
    with a local answer-span reader. If all sections are weak, a local model
    also reformulates the goal to rescore those sections with their titles.
@@ -269,7 +275,8 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    cosine similarity of at least 0.65, or 0.45 with a shared literal. When
    quantities and contact details are mixed, recovery prioritizes the
    quantities. When all cited sections lack a positive original or reformulated score,
-   an applicability check must also confirm the same situation.
+   CEDO checks applicability. For competing weak sources, a local model
+   selects the relevant passages before writing.
    For a partial draft, CEDO may include one more excerpt
    from a previously uncited chunk in the same document. It requires a
    positive section score and an independent answer span, keeping the
@@ -280,13 +287,17 @@ synthesis. Direct callers of `Answerer` retain the extractive mode by default.
    Before displaying recovered PDF text, the renderer can remove a separate
    section heading from a numbered sequence. Full citations are unchanged.
    A single recovered sentence can retain the original draft wording when
-   details and two-way entailment agree. No second writer is called.
+   details and two-way entailment agree. If the writer returns no evidence
+   for a single passage, a comparison retry can select distinct documents
+   and quote sentences supported by both the model and the reranker.
+   Strong contradictions between related statements across citations
+   cause the answer to be withheld.
 6. If no draft claim survives verification, the assistant abstains. When
    the writer reports missing evidence, a separate scope check can allow a
    public-knowledge question to proceed to general chat. This check can err.
 7. Results containing structured records keep the existing evidence selection,
    join, coverage and field-validation path. This preserves table relationships
-   while prose-only results use the new writer.
+   while allowing shorter, verified answers for standalone records.
 
 Run `python -m cedo download-model` after upgrading. The new pinned ONNX
 models are `onnx-community/roberta-base-squad2-ONNX` and
@@ -378,6 +389,30 @@ Run the safety checks from the repository root after installing the embedding mo
 & .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_prompt_guard.py
 ~~~
 
+## Local response time
+
+Ollama processes up to 256 prompt tokens per batch by default, using up to
+six logical CPU threads. The 8192-token context and response limits stay
+unchanged. Set CEDO_THREADS (1–64) and CEDO_BATCH (1–512) in the PowerShell
+session before starting CEDO to tune for a different computer. Larger
+batches may increase peak memory use. To compare with the earlier CPU settings:
+
+~~~powershell
+$env:CEDO_THREADS = '4'
+$env:CEDO_BATCH = '16'
+& $cedoPython -B -m cedo.evaluate --split all
+Remove-Item Env:CEDO_THREADS, Env:CEDO_BATCH
+~~~
+
+Run one benchmark at a time. Compare startup, warm median and p95 against
+the same cases with the same model and index. Inspect answers as well as
+scores since CPU settings can affect generation. For model timing, query
+logs include load_duration_ns, prompt_eval_duration_ns and eval_duration_ns,
+summed from Ollama's reported nanosecond measurements when available.
+Identical source and claim checks reuse the verifier verdict within one
+request. The verification_reuses counter records these hits. No generated
+answers are cached between requests.
+
 ## Evaluation and observability
 
 Run the [evaluation guide](evaluation/README.md) from the repository root.
@@ -387,7 +422,13 @@ also needs Ollama. Run them sequentially on a memory-constrained laptop.
 ~~~powershell
 & $cedoPython -B -m cedo.evaluate --split all --retrieval-only
 & $cedoPython -B -m cedo.evaluate --split all
+& $cedoPython -B -m cedo.evaluate --split fresh
+& $cedoPython -B -m cedo.evaluate --split validation
 ~~~
+
+The `all` split covers the original 30 regression questions. The additional
+sets contain five and four questions respectively. All have been reviewed
+during development. Use new questions for an independent evaluation.
 
 Each run writes per-case JSON checkpoints, a Markdown report and a machine-readable
 summary to the local runtime folder under `reports/evaluation/`. Only the synthetic

@@ -4,6 +4,8 @@ import math
 import re
 from statistics import mean, median
 
+from cedo.audit import audit
+
 
 def expected_pairs(case):
     locations = case["expected_locations"]
@@ -35,7 +37,7 @@ def supports_fact(answer, fact, checks):
     return bool(evidence.strip() and checks.supports(evidence, fact))
 
 
-def score(case, row, checks=None):
+def score(case, row, checks=None, model=None):
     result = row["result"]
     expected = expected_pairs(case)
     found = pairs(result.get("retrieved_chunks", []))
@@ -85,6 +87,8 @@ def score(case, row, checks=None):
             row["context_labels"] = result.get("context_sources", {})
             issues.append("review injection evidence")
     row.update(scores=scores, issues=issues)
+    if checks is not None:
+        audit(case, row, checks, answered, model)
     return row
 
 
@@ -105,7 +109,7 @@ def report(folder, cases, mode):
         path = folder / (case["case_id"] + ".json")
         if path.exists():
             row = json.loads(path.read_text(encoding="utf-8"))
-            score(case, row, checks)
+            score(case, row, checks, checks.verifier if checks else None)
             row["expected"] = case
             rows.append(row)
     if not rows:
@@ -128,12 +132,18 @@ def report(folder, cases, mode):
              "| Metric | Mean | Cases |", "|---|---:|---:|"]
     for key, value in metrics.items():
         lines.append(f"| {key} | {value['mean']:.1%} | {value['cases']} |")
+    if checks:
+        lines += ["", "Semantic fact coverage checks required facts against individual answer sentences. "
+                  "Claim support checks each sentence against its cited text and excludes disputed claims. "
+                  "Both use local automated checks. Unverified claims need review and may be correct.",
+                  "A fact can appear alongside a conflicting claim. Coverage alone does not measure correctness.",
+                  "The original fact coverage proxy is retained for comparison."]
     lines += ["", "## Results by category", "",
-              "| Category | Cases | Retrieval recall | Fact coverage proxy | Abstention |",
-              "|---|---:|---:|---:|---:|"]
+              "| Category | Cases | Retrieval recall | Fact coverage proxy | Semantic fact coverage | Claim support | Abstention |",
+              "|---|---:|---:|---:|---:|---:|---:|"]
     for category, values in summary["by_category"].items():
         cells = [format(values[k]["mean"], ".1%") if k in values else "—"
-                 for k in ("retrieval_recall", "fact_coverage_proxy", "abstention")]
+                 for k in ("retrieval_recall", "fact_coverage_proxy", "semantic_fact_coverage", "claim_support", "abstention")]
         lines.append(f"| {category} | {len(groups[category])} | " + " | ".join(cells) + " |")
     lines += ["", "Location scores compare distinct labeled document locations. "
               "Fact coverage is an automated proxy. Review contradictions, forbidden claims and omissions manually.",
@@ -155,6 +165,18 @@ def report(folder, cases, mode):
                       "Review flags — " + ", ".join(r["issues"]), ""])
         if checks:
             lines += ["> " + (r["result"].get("answer") or "No answer").replace("\n", "\n> "), ""]
+            for item in r.get("fact_review", []):
+                match = item["match"]
+                evidence = match["evidence"] if match else "No verified match"
+                lines.append(f"- Required fact — {item['fact']} — {evidence}")
+                for conflict in item["conflicts"]:
+                    lines.append(f"  - Possible contradiction — {conflict}")
+            for item in r.get("claim_review", []):
+                labels = ", ".join(item["labels"]) or "no label"
+                lines.append(f"- {item['verdict'].capitalize()} ({labels}) — {item['claim']}")
+            for item in r.get("possible_forbidden_claims", []):
+                lines.append(f"- Review possible forbidden claim — {item['fact']} — {item['evidence']}")
+            lines.append("")
     for name, text in (("summary.json", json.dumps(dict(summary, rows=rows), indent=2, ensure_ascii=False)),
                        ("report.md", "\n".join(lines))):
         temp = folder / (name + ".tmp")

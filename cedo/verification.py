@@ -1,5 +1,6 @@
 """Local answer-span scoring and independent claim verification."""
 from difflib import SequenceMatcher
+from cedo.telemetry import once_per_request
 
 from cedo.config import local_root
 
@@ -75,10 +76,22 @@ class EvidenceChecks:
         margin = float(scores[a, b] - starts[0] - ends[0])
         return margin, passage[pair.offsets[indices[a]][0]:pair.offsets[indices[b]][1]].strip()
 
+    @once_per_request
     def _entails(self, source, claim):
         # Pinned model label order is contradiction, entailment, neutral.
         _, outputs = self.verifier.predict(source, claim)
         return outputs is not None and int(outputs[0][0].argmax()) == 1
+
+    def conflicts(self, first, second):
+        """Require strong contradiction in both directions before withholding prose."""
+        for premise, claim in ((first, second), (second, first)):
+            _, outputs = self.verifier.predict(premise, claim)
+            if outputs is None:
+                return False
+            contradiction, entailment, neutral = outputs[0][0]
+            if contradiction - max(entailment, neutral) < 3:
+                return False
+        return True
 
     def supports(self, source, claim):
         if not self._entails(source, claim):
