@@ -44,6 +44,8 @@ if ($response.status -in @('answered','partial_answer') -and $response.scope -an
 }
 ```
 
+In the same local check, the follow-up returned HTTP 200 with `status` set to `insufficient_evidence` and no citations. The planner can lose the subject of a follow-up even when the previous answer is supplied. When that happens, show the limitation and let the user restate the question with the product name.
+
 ### Request limits
 
 - Send `POST /api/v1/chat` with a nonblank `question` of up to 1,000 characters. Omit `history` or include up to four turns in chronological order.
