@@ -119,3 +119,64 @@ class ChatRoutingTests(unittest.TestCase):
             plan("general"), SimpleNamespace(text='{"category":"uncertain"}')]
         self.assertEqual(self.chat.answer("Which version should I use?")["status"], "clarify")
         self.search.assert_called_once()
+
+    def test_professional_writing_after_company_discussion(self):
+        self.chat._company.checks.supports.return_value = True
+        question = "How can I write a courteous note to a supervisor?"
+        history = [dict(scope="company", question="What is the policy?", answer="Use the guide.")]
+        self.search.return_value.update(retrieved_chunks=[{"document_id": "A"}], company_context=False)
+        self.chat.generator.generate.side_effect = [
+            plan("company"),
+            SimpleNamespace(text=json.dumps(dict(task="Write a note", type="writing", source="general"))),
+            SimpleNamespace(text="Start with a clear subject and a short greeting.", model="local")]
+        result = self.chat.answer(question, history=history)
+        self.assertEqual((result["scope"], result["status"]), ("general", "answered"))
+        self.assertFalse(result["citations"])
+        self.search.assert_called_once_with(question)
+        self.assertNotIn("Use the guide.", self.chat.generator.generate.call_args.args[1])
+
+    def test_private_dependency_overrides_general_plan(self):
+        self.search.return_value.update(retrieved_chunks=[{"document_id": "A"}])
+        self.chat._company.checks.supports.return_value = True
+        for kind, source in [("writing", "organization"), ("internal", "general")]:
+            self.chat.generator.generate.side_effect = [
+                plan("general"), SimpleNamespace(text=json.dumps(dict(task="Task", type=kind, source=source)))]
+            result = self.chat.answer("Write a notice based on the organization's rules.")
+            self.assertEqual(result["status"], "insufficient_evidence")
+            self.assertFalse(result["citations"])
+
+    def test_unavailable_grounded_writing_never_invents_a_policy(self):
+        self.chat.generator.generate.return_value = plan("company")
+        result = self.chat.answer("Prepare a memo using the reimbursement policy.")
+        self.assertEqual(result["status"], "insufficient_evidence")
+        self.assertEqual(result["scope"], "company")
+        self.chat.generator.generate.assert_called_once()
+
+    def test_general_writer_cannot_add_fake_citations(self):
+        self.search.return_value.update(retrieved_chunks=[{"document_id": "A"}])
+        self.chat.generator.generate.side_effect = [
+            plan("general"),
+            SimpleNamespace(text=json.dumps(dict(category="public_knowledge"))),
+            SimpleNamespace(text="The answer is here. [S7]", model="local")]
+        self.assertEqual(self.chat.answer("How can I speak more clearly?")["status"], "blocked")
+
+    def test_grounded_writing_preserves_citations_and_rejects_invented_numbers(self):
+        self.chat._company.checks.supports.return_value = True
+        for draft in ("Please review my request.", "I am entitled to 300 days."):
+            self.search.return_value = dict(status="answered", citations=["S1"], answer="Apply online. [S1]",
+                                            retrieved_chunks=["candidate"])
+            self.chat.generator.generate.side_effect = [
+                plan("company"), SimpleNamespace(text=json.dumps(dict(kind="draft", draft=draft)))]
+            result = self.chat.answer("Compose a request using our policy.")
+            self.assertEqual(result["citations"], ["S1"])
+            self.assertTrue(result["answer"].startswith("Apply online. [S1]"))
+            self.assertEqual(draft in result["answer"], "300" not in draft)
+
+    def test_company_procedure_is_not_a_writing_task(self):
+        self.chat._company.checks.supports.return_value = False
+        self.search.return_value.update(retrieved_chunks=["candidate"])
+        self.chat.generator.generate.side_effect = [
+            plan("general"), SimpleNamespace(text='{"category":"workplace"}')]
+        result = self.chat.answer("How do I apply for vacation?")
+        self.assertEqual(result["scope"], "company")
+        self.assertNotIn("independent_v4", result["prompt_versions"])

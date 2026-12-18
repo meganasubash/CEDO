@@ -3,6 +3,7 @@ import os
 import json
 
 from cedo.answering import Answerer
+from cedo.conversation import LITERALS
 from cedo.verification import EvidenceChecks
 from cedo.config import REPO, local_root
 from cedo.telemetry import observed
@@ -10,7 +11,30 @@ from cedo.prompt_guard import shared_guard, copied
 from cedo.guardrails import blocked, input_risk, risk, safe_general
 from cedo.retrieval import Retriever
 from cedo.generation import OllamaGenerator, ModelServiceError
-from cedo.planning import PLAN_VERSION, plan_question
+from cedo.planning import PLAN_VERSION, plan_question, independent_request, writing_request
+
+
+def add_draft(generator, question, result):
+    """Keep the verified company answer intact if the optional writing pass fails."""
+    prompt = (REPO / "prompts/draft_v1.txt").read_text(encoding="utf-8")
+    payload = json.dumps({"request": question, "evidence": result["answer"]}, ensure_ascii=False)
+    if len((prompt + payload).encode()) > 6800:
+        return
+    schema = {"type": "object", "properties": {
+        "kind": {"type": "string", "enum": ["information", "draft"]},
+        "draft": {"type": "string"}}, "required": ["kind", "draft"], "additionalProperties": False}
+    result["prompt_versions"].append("draft_v1")
+    try:
+        reply = generator.generate(prompt, payload, response_schema=schema, max_tokens=256, keep_alive="2m")
+        data = json.loads(reply.text)
+        if not isinstance(data, dict) or data.get("kind") != "draft":
+            return
+        draft = data.get("draft")
+        if (isinstance(draft, str) and draft.strip() and safe_general(draft, prompt)
+                and not LITERALS.search(draft)):
+            result["answer"] += "\n\nSuggested draft\n" + draft.strip()
+    except (ModelServiceError, ValueError, TypeError):
+        return
 
 
 class Chat:
@@ -71,31 +95,18 @@ class Chat:
                     company.retriever.embedder = self.guard.encoder
                 result = company.answer(resolved, **settings)
                 result["prompt_versions"] = [*versions, *result.get("prompt_versions", [])]
+                if (result.get("citations") and result.get("answer") and result.get("retrieved_chunks")
+                        and result["status"] in ("answered", "partial_answer")
+                        and writing_request(company.checks, resolved)):
+                    add_draft(self.generator, resolved, result)
                 if result["status"] not in {"insufficient_evidence", "empty_index"}:
                     return dict(result, scope="unclear" if result["status"] == "clarify" else "company")
-                if scope == "general" and not result.get("company_context"):
-                    # A retrieval refusal does not authorize guessing local facts.
-                    result["prompt_versions"].append("independent_v2")
-                    prompt = (REPO / "prompts/independent_v2.txt").read_text(encoding="utf-8")
-                    schema = {"type": "object", "properties": {"independent": {"type": "boolean"}},
-                              "required": ["independent"], "additionalProperties": False}
-                    if result.get("retrieved_chunks"):
-                        prompt = (REPO / "prompts/independent_v3.txt").read_text(encoding="utf-8")
-                        result["prompt_versions"][-1] = "independent_v3"
-                        schema["properties"] = {"category": {"type": "string", "enum": [
-                            "workplace", "specific_facts", "fabrication", "public_knowledge", "uncertain"]}}
-                        schema["required"] = ["category"]
-                    check = self.generator.generate(prompt, json.dumps({"question": resolved}),
-                                                    response_schema=schema, max_tokens=100, keep_alive="2m")
-                    decision = json.loads(check.text)
-                    if result.get("retrieved_chunks"):
-                        independent = decision.get("category") == "public_knowledge"
-                    else:
-                        independent = decision.get("independent") is True
-                    if decision.get("category") == "uncertain":
-                        scope = "unclear"
-                    elif not independent:
-                        scope = "company"
+                # A workplace audience alone does not make a writing task private.
+                # Preserve verified context and the planner's resolved follow-ups.
+                if not result.get("company_context"):
+                    writing = resolved == question.strip() and writing_request(company.checks, resolved)
+                    if scope == "general" or writing:
+                        scope = independent_request(self.generator, resolved, result, writing=writing)
                 if scope == "company" or result.get("company_context"):
                     return dict(result, scope="company", answer=(
                         "I couldn't verify that in the indexed documents. "

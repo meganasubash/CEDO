@@ -435,6 +435,53 @@ summary to the local runtime folder under `reports/evaluation/`. Only the synthe
 questions are submitted to the assistant. Expected labels stay in the scorer.
 These reports contain answers and source excerpts. Keep them out of Git.
 
+### FastAPI v1
+
+Run `python -B -m cedo.web` from the configured environment. The service
+binds to 127.0.0.1 port 8501. Use [Swagger UI](http://127.0.0.1:8501/docs)
+to try the endpoints or fetch [OpenAPI JSON](http://127.0.0.1:8501/openapi.json).
+Swagger scripts and styles are served locally. The API has no authentication.
+Keep it on loopback and use the synthetic corpus.
+
+| Method | Route | Result |
+|---|---|---|
+| POST | `/api/v1/chat` | Answer, request ID, status, citations and optional scope |
+| GET | `/api/v1/health` | API liveness and version, independent of Ollama and the index |
+| GET | `/api/v1/index/status` | Published index status, document and chunk counts, compatibility if available |
+| GET | `/api/v1/documents` | One entry per indexed document, including chunk count and authority flag |
+| GET | `/api/v1/metrics` | Aggregate latency, status counts, model errors and token usage |
+
+~~~powershell
+$url = 'http://127.0.0.1:8501/api/v1'
+Invoke-RestMethod "$url/health"
+$body = @{question='How do I request annual leave?'; history=@()} | ConvertTo-Json
+Invoke-RestMethod "$url/chat" -Method Post -ContentType 'application/json' -Body $body
+~~~
+
+Use a nonblank question of at most 1,000 characters and up to four previous
+turns. Each turn includes question, answer (up to 2,000 characters) and
+scope (company, general or unclear). Send UTF-8 JSON with a Content-Length
+up to 16 KiB. A browser Origin must match the local Host exactly. Non-browser
+v1 clients may omit Origin. Use one server process to preserve the shared
+chat lock. Both chat routes call the same assistant.
+
+A successful HTTP 200 can include a refusal or partial answer. Check
+`status` before presenting a result. Versioned errors contain `code` and
+`error`. Malformed JSON returns 400, rejected hosts or origins 403, oversized
+bodies 413, unsupported content types 415, invalid fields 422, overlapping
+chat requests 429, and service failures 503. The original browser routes
+keep their own validation and error conventions.
+
+Metrics summarize up to 1,000 recent valid entries across the current and
+two rotated query logs. Evaluation and CLI requests are included. Latencies
+are seconds and are null before the first record. The p95 uses nearest rank.
+Token totals use reported counts only. `incomplete_usage` counts requests
+with incomplete token reporting. The endpoint does not expose individual
+queries or passages.
+
+Run the isolated HTTP tests with
+`python -B -m unittest discover -s tests -p test_api.py`.
+
 ### Browser API
 
 The local server listens on 127.0.0.1 port 8501. GET /status returns index
@@ -499,6 +546,11 @@ Model reference: https://ollama.com/library/qwen2.5:1.5b
 The browser and the ask command use the same planner. The browser passes up to
 four recent turns. Without verified evidence, a company question gets a notice,
 a general question can use local model knowledge after an independence check,
-and ambiguous scope may require
-clarification. Enter sends, Shift+Enter adds a line and + starts a new chat.
+and ambiguous scope may require clarification. For writing requests, a local
+entailment model identifies the task and a separate model check determines
+whether it needs internal information. A professional audience alone does
+not require company sources. When a policy-based request has verified evidence,
+CEDO may show an editable draft separately from the cited answer.
+
+Enter sends, Shift+Enter adds a line and + starts a new chat.
 Refresh clears the conversation.

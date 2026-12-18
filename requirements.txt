@@ -10,3 +10,8 @@ filelock==4.3.3
 # Chroma 0.6 uses the pre-v6 PostHog API; telemetry stays disabled.
 posthog==3.7.0
 
+# Local HTTP service and offline API documentation
+fastapi==0.165.2
+pydantic==2.14.4
+uvicorn==0.55.0
+swagger-ui-py==25.7.1

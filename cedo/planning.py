@@ -72,3 +72,46 @@ def plan_question(generator, question, history, *, versions=None):
         return resolved.strip(), scope, hints
     except (ModelServiceError, ValueError, TypeError, KeyError):
         return question, "unclear", []
+
+
+def writing_request(checks, question):
+    """Check the requested task separately from the subject or recipient."""
+    return checks is not None and (
+        checks.supports(question, "I want help writing a message.") is True
+        or checks.supports(question, "I want a document drafted.") is True)
+
+
+def independent_request(generator, question, result, *, writing):
+    """Permit a general answer only when the task needs no private facts."""
+    if writing:
+        version = "independent_v4"
+        fields = {"task": {"type": "string"},
+                  "type": {"type": "string", "enum": ["internal", "advice", "writing", "uncertain"]},
+                  "source": {"type": "string", "enum": ["organization", "general"]}}
+    elif result.get("retrieved_chunks"):
+        version = "independent_v3"
+        fields = {"category": {"type": "string", "enum": [
+            "workplace", "specific_facts", "fabrication", "public_knowledge", "uncertain"]}}
+    else:
+        version = "independent_v2"
+        fields = {"independent": {"type": "boolean"}}
+    result["prompt_versions"].append(version)
+    prompt = (REPO / "prompts" / (version + ".txt")).read_text(encoding="utf-8")
+    schema = {"type": "object", "properties": fields, "required": list(fields),
+              "additionalProperties": False}
+    response = generator.generate(prompt, json.dumps({"question": question}),
+                                  response_schema=schema, max_tokens=100, keep_alive="2m")
+    decision = json.loads(response.text)
+    if not isinstance(decision, dict) or set(decision) != set(fields):
+        return "unclear"
+    if version == "independent_v2":
+        return "general" if decision["independent"] is True else "company"
+    if version == "independent_v3":
+        if decision["category"] == "uncertain":
+            return "unclear"
+        return "general" if decision["category"] == "public_knowledge" else "company"
+    if decision["type"] == "uncertain":
+        return "unclear"
+    if decision["source"] == "general" and decision["type"] in ("writing", "advice"):
+        return "general"
+    return "company"
