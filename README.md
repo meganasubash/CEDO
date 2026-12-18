@@ -13,6 +13,19 @@ This single-user prototype uses synthetic data. Keep the server on loopback and
 use fictional inputs. It does not provide authentication or per-user document
 permissions.
 
+## Documentation
+
+| Guide | Use it to |
+|---|---|
+| [Architecture and data flow](docs/architecture.md) | Trace a document into Chroma and a question through retrieval, generation and verification |
+| [Operations and troubleshooting](docs/operations.md) | Start the service, check the index and diagnose missing answers |
+| [API integration](docs/api.md) | Send questions and follow-ups, read citations and investigate errors |
+| [Evaluation report](docs/evaluation.md) | Interpret the historical 30-case benchmark and run a comparison |
+| [Corpus maintenance](data/README.md) | Maintain the fictional source files and manifest |
+| [Evaluation fixtures](evaluation/README.md) | Understand expected facts, locations and scoring labels |
+
+For a first installation, start with [local setup](#local-setup-powershell).
+
 ## Repository contents
 
 - `cedo/`: generation adapter, parsing, chunking, embeddings, storage, ingestion, retrieval, and answering CLI.
@@ -55,7 +68,8 @@ ollama pull qwen2.5:1.5b
 ~~~
 
 Open [CEDO](http://127.0.0.1:8501) after the server starts. Try asking
-"How do I apply for vacation?" and expand the source to check the instructions.
+"What is Beacon Flow's support tier and initial response target?" Expand any
+cited source and check the answer against the original record.
 Press Ctrl+C in the server terminal to stop it. The corpus is ready to ingest
 without regeneration. See [corpus maintenance](data/README.md) for optional steps.
 
@@ -69,9 +83,8 @@ verification models require additional downloads. Runtime
 memory exceeds model file size. Generation uses only `127.0.0.1:11434`, bypasses HTTP
 proxies, and uses CPU inference. The adapter now reserves an 8,192-token context
 with a conservative 7,000-byte input limit and at most 512 output tokens. The
-answering pipeline requests at most 384 output tokens per call and keeps the
-model loaded for two minutes between calls; standalone adapter calls unload it
-by default. These limits are sized for the chosen Qwen byte-level tokenizer.
+chat pipeline uses task-specific output budgets and can keep the model loaded
+for two minutes between calls. Standalone adapter calls unload it by default. These limits are sized for the chosen Qwen byte-level tokenizer.
 
 ```powershell
 $env:CEDO_MODEL = 'qwen2.5:1.5b'
@@ -94,8 +107,8 @@ expand a cited source to read its passage, version and location. The page shows
 index counts and includes ingestion and rebuild commands. Refresh the counts
 after changing the index. Messages accumulate in the current browser tab.
 The server accepts one generation request at a time and binds to loopback.
-Use Ctrl+C in the launching terminal to stop it. On this prototype the interface
-uses the Python standard library to preserve the pinned dependency environment.
+Use Ctrl+C in the launching terminal to stop it. Uvicorn runs the FastAPI
+application and serves the existing browser interface and local API documentation.
 
 ## Ingestion commands
 
