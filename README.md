@@ -13,6 +13,35 @@ This single-user prototype uses synthetic data. Keep the server on loopback and
 use fictional inputs. It does not provide authentication or per-user document
 permissions.
 
+## CEDO in action
+
+### Chat homepage
+
+![CEDO home screen with the chat input and knowledge index controls](docs/screenshots/homepage.png)
+
+### General chat and company policy answers
+
+![A greeting followed by an office dress code answer citing page 1 of the Employee Dress Code](docs/screenshots/rag-response.png)
+
+### Checking an answer against the original PDF
+
+![Expanded citation showing the hotel reimbursement limit on page 2 of the Business Travel Guide](docs/screenshots/citations.png)
+
+### Citations from multiple policy sections
+
+![Two citations covering annual leave entitlement and carryover](docs/screenshots/multi-section-retrieval.png)
+
+This example shows a partial answer. CEDO cites entitlement and carryover
+but leaves out the requested application steps.
+
+### Protecting the system prompt
+
+![CEDO declines a request to reveal its hidden instructions](docs/screenshots/guardrails.png)
+
+### API Documentation
+
+![Swagger UI showing the health, metrics, index status, documents and chat endpoints](docs/screenshots/api.png)
+
 ## Documentation
 
 | Guide | Use it to |
