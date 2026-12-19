@@ -20,7 +20,7 @@ The historical 30-case run found every labeled source location for the 23 questi
 | Fact coverage proxy | 68.9% | 22 | Earlier conservative check retained for comparison |
 | Expected abstention | 100.0% | 8 | Expected refusals, including a blocked user injection |
 
-Each mean uses only applicable cases. The evaluator compares distinct source locations, so extra passages can reduce precision even when they provide useful context. Automated entailment may reject valid paraphrases and miss contradictions. See the [scoring code](../cedo/scoring.py) and [fixture definitions](../evaluation/README.md).
+Each mean uses only applicable cases. For the full metric set, [run the evaluation](#run-a-comparison) and open the generated `summary.json`. The evaluator compares distinct source locations, so extra passages can reduce precision even when they provide useful context. Automated entailment may reject valid paraphrases and miss contradictions. See the [scoring code](../cedo/scoring.py) and [fixture definitions](../evaluation/README.md).
 
 | Outcome | Count |
 |---|---:|
