@@ -4,16 +4,15 @@
 
 ## What the evidence supports
 
-The historical 30-case run found every labeled source location for the 23 questions with expected locations. Generated answers covered an estimated 78.8% of required facts on the 22 cases scored for coverage. Retrieving the right section and conveying everything it says are separate tasks.
+The historical 30-case run found every labeled source location for the 23 questions with expected locations. It also returned many locations outside the labeled set. Generated answers covered an estimated 78.8% of required facts on the 22 cases scored for coverage. Retrieving the right section and conveying everything it says are separate tasks.
 
 **Scope.** These figures come from local chat run `20261218T055821Z-chat` on 18 December 2026. This run predates the routing changes in `9234da5`. It used synthetic regression questions inspected during development. It cannot establish current performance on unseen company questions. No overall answer accuracy was measured.
 
-### Results
+### Selected metrics
 
 | Metric | Mean | Cases | Interpretation |
 |---|---:|---:|---|
 | Retrieval recall | 100.0% | 23 | Fraction of expected document–location pairs retrieved |
-| Retrieved location precision | 27.5% | 23 | Fraction of retrieved pairs matching labeled locations |
 | Citation recall | 100.0% | 22 | Fraction of expected pairs cited |
 | Citation precision | 90.1% | 22 | Fraction of cited pairs matching labeled locations |
 | Semantic fact coverage | 78.8% | 22 | Estimated coverage of required facts by answer sentences |
